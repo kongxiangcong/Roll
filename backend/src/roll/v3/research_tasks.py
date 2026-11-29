@@ -582,50 +582,22 @@ def _default_snapshot_for_symbol(data_dir, symbol, cutoff):
     return created["snapshot_id"]
 
 
-def build_followup_manifest(data_dir, followup_id, *, snapshot_id=None, as_of=None, materials=(), basis=None):
-    """Export ONLY allowlisted public trigger & evidence fields from a review followup; keep private ledger IDs local."""
-    with database(data_dir) as db:
-        rows = db.execute(
-            "SELECT recorded_at, payload FROM forward_event WHERE kind='finding' ORDER BY seq"
-        ).fetchall()
-    followup = None
-    recorded_at = None
-    for row in rows:
-        payload = json.loads(row["payload"])
-        candidate = payload.get("research_followup")
-        if candidate and candidate.get("followup_id") == followup_id:
-            followup = candidate
-            recorded_at = row["recorded_at"]
-            break
-    if followup is None:
-        raise ValueError(f"无此复盘跟进线索：{followup_id}")
+def public_review_followup(data_dir, followup_id):
+    """Resolve the local review link and export its public trigger and evidence only."""
+    from roll.v3.market import list_snapshots
+    from roll.v3.review import DecisionLedger
 
+    followup = DecisionLedger(data_dir).research_followup(followup_id)
     symbol = followup["symbol"].upper()
-    cutoff = utc_timestamp(as_of or recorded_at)
-    snap = snapshot_id or _default_snapshot_for_symbol(data_dir, symbol, cutoff)
     public_trigger = _public_trigger(followup.get("trigger") or {})
     hypothesis = (followup.get("hypothesis") or public_trigger.get("hypothesis")
                   or public_trigger.get("condition") or followup["trigger_id"])
-    question = f'复核证伪条件「{followup["trigger_id"]}」对投资假设「{hypothesis}」的影响'
-    chosen_basis = basis
-    if chosen_basis is None:
-        if materials:
-            chosen_basis = "announcement"
-        elif public_trigger.get("feature") == "close":
-            chosen_basis = "stock-close"
-        else:
-            chosen_basis = "announcement"
-
-    public_refs = [
-        ref for ref in followup.get("evidence_refs", ())
-        if isinstance(ref, str) and ref.strip()
-        and not any(token in ref for token in (followup["plan_id"], followup["registration_id"], followup_id))
-    ]
-    manifest = freeze_manifest(
-        data_dir, symbol, question=question, snapshot_id=snap, as_of=cutoff,
-        materials=materials, basis=chosen_basis,
-    )
-    manifest["followup"] = {
+    evidence = ResearchDossiers(data_dir).inputs(symbol, as_of=followup["recorded_at"])["evidence"]
+    known_refs = {item["id"] for item in evidence}
+    known_refs.update("market:" + snap["snapshot_id"] for snap in list_snapshots(data_dir, symbol)
+                      if snap["as_of"] <= followup["recorded_at"])
+    public_refs = [ref for ref in followup.get("evidence_refs", ()) if ref in known_refs]
+    public = {
         "trigger_id": followup["trigger_id"],
         "hypothesis": hypothesis,
         "trigger": public_trigger,
@@ -638,6 +610,29 @@ def build_followup_manifest(data_dir, followup_id, *, snapshot_id=None, as_of=No
         "trigger_id": followup["trigger_id"],
         "dossier_version": followup["dossier_version"],
     }
+    return symbol, followup["recorded_at"], public, link
+
+
+def build_followup_manifest(data_dir, followup_id, *, snapshot_id=None, as_of=None, materials=(), basis=None):
+    """Export ONLY allowlisted public trigger & evidence fields from a review followup; keep private ledger IDs local."""
+    symbol, recorded_at, public, link = public_review_followup(data_dir, followup_id)
+    cutoff = utc_timestamp(as_of or recorded_at)
+    snap = snapshot_id or _default_snapshot_for_symbol(data_dir, symbol, cutoff)
+    question = f'复核证伪条件「{public["trigger_id"]}」对投资假设「{public["hypothesis"]}」的影响'
+    chosen_basis = basis
+    if chosen_basis is None:
+        if materials:
+            chosen_basis = "announcement"
+        elif public["trigger"].get("feature") == "close":
+            chosen_basis = "stock-close"
+        else:
+            chosen_basis = "announcement"
+
+    manifest = freeze_manifest(
+        data_dir, symbol, question=question, snapshot_id=snap, as_of=cutoff,
+        materials=materials, basis=chosen_basis,
+    )
+    manifest["followup"] = public
     return manifest, link
 
 

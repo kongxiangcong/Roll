@@ -19,7 +19,8 @@ RECONSTRUCTED_RESEARCH = 'RECONSTRUCTED_RESEARCH'
 LIVE_RUN = 'LIVE_RUN'
 USE_MODES = (STRICT_HISTORICAL_AS_OF, RECONSTRUCTED_RESEARCH, LIVE_RUN)
 SELECTION_RULES_VERSION = 'market-v1'
-RESEARCH_SELECTION_RULES = 'research-period-v1'
+LEGACY_RESEARCH_RULES = 'research-period-v1'
+RESEARCH_SELECTION_RULES = 'research-period-v2'
 DEFAULT_SOURCE_PRIORITY = ('fuyao', 'investoday')
 
 _SCHEMA = """
@@ -230,7 +231,7 @@ def _snapshot(db, snapshot_id):
     result = dict(row)
     result['scope'] = json.loads(result['scope'])
     result['source_priority'] = json.loads(result['source_priority'])
-    if result['selection_rules_version'] == RESEARCH_SELECTION_RULES:
+    if result['selection_rules_version'] in (LEGACY_RESEARCH_RULES, RESEARCH_SELECTION_RULES):
         calendar = db.execute('SELECT sessions FROM research_snapshot_calendar WHERE snapshot_id=?',
                               (snapshot_id,)).fetchone()
         result['calendar_extension'] = json.loads(calendar[0]) if calendar else []
@@ -267,14 +268,16 @@ def _observations(db, snapshot, scope):
 
 def _uses_etf_rules(row, snapshot):
     return (row['series'] in ETF_SERIES
-            and snapshot.get('selection_rules_version') in (ETF_SELECTION_RULES, DISCLOSURE_SELECTION_RULES))
+            and snapshot.get('selection_rules_version') in (ETF_SELECTION_RULES, DISCLOSURE_SELECTION_RULES, RESEARCH_SELECTION_RULES))
 
 
 def _visible_at(row, snapshot):
-    if snapshot.get('selection_rules_version') == RESEARCH_SELECTION_RULES:
+    if _uses_etf_rules(row, snapshot):
+        return etf_visible_at(row, snapshot)
+    if snapshot.get('selection_rules_version') in (LEGACY_RESEARCH_RULES, RESEARCH_SELECTION_RULES):
         from roll.v3.research_availability import research_visible_at
         return research_visible_at(row, snapshot)
-    if row['series'] in DISCLOSURE_SERIES or _uses_etf_rules(row, snapshot):
+    if row['series'] in DISCLOSURE_SERIES:
         return etf_visible_at(row, snapshot)
     verified = row['available_at'] if row['available_evidence'] else None
     mode = snapshot['use_mode']

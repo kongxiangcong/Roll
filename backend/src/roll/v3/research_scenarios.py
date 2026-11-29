@@ -16,6 +16,7 @@ class Finding(Contract):
     statement: str
     kind: Literal["fact", "interpretation"]
     evidence_refs: list[str] = Field(min_length=1)
+    hypothesis_ids: list[str] = Field(default_factory=list, description="本判断直接支持、削弱或证伪的本版假设 ID")
 
 
 class Hypothesis(Contract):

@@ -82,6 +82,11 @@ def material_records(request, response):
     series = "research_material:" + namespace
     records, unreadable = [], []
     for item in response.get("materials", []):
+        target = item.get("target_id") or item.get("symbol")
+        if target and target != request["target_id"]:
+            continue
+        if request["target_type"] == "market" and item.get("scenario_id", namespace) != namespace:
+            continue
         received = item["received_at"]
         if instant(received) > instant(request["requested_at"]):
             continue

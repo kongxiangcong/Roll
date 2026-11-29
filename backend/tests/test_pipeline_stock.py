@@ -158,3 +158,17 @@ def test_disclosure_on_other_product_does_not_confirm_mine_margin(tmp_path):
                           excerpt="| 产品 | 毛利变化 |\n|---|---|\n| 自产铜精矿 | 未披露 |\n| 副产品 | 毛利增长 |"))
     result = service.run(**args)
     assert result["payload"]["hypotheses"][0]["status"] == "pending_evidence"
+
+
+def test_default_copper_questions_use_the_stocks_public_context(tmp_path):
+    _, rows = market_fixture()
+    service = ResearchService(tmp_path, provider=lambda _: {"observations": rows})
+    args = dict(target_type="stock", as_of=AS_OF)
+    first = service.run(target_id=STOCK, **args)
+    mine, smelting = first["payload"]["hypotheses"]
+    assert "自产矿" in mine["proposition"] and "铜价" in mine["proposition"]
+    assert "外购精矿" in smelting["proposition"] and "TC/RC" in smelting["proposition"]
+    assert {mine["status"], smelting["status"]} == {"pending_evidence"}
+    assert all("毛利" not in f["statement"] for f in first["payload"]["findings"])
+    other = service.run(target_id="000001.SZ", **args)
+    assert [h["id"] for h in other["payload"]["hypotheses"]] == ["relative-performance"]

@@ -1,13 +1,14 @@
 import { el, marketMasterDetail, marketTable } from "./market-view.js";
+import { marketBrief } from "./market-brief.js";
+import { stockCard } from "./stock-card.js";
 import { decisionFlow, accountEntry } from "./decision-flow.js";
+import { mountSync } from "./unified-sync.js";
 import { renderMarketEtf } from "./etf-view.js";
 import { renderIndustryView } from "./industry-view.js";
 
 const app = document.querySelector("#app");
 const tradeDatePill = document.querySelector("#trade-date-pill");
 const bookSelect = document.querySelector("#book-select");
-const syncBtn = document.querySelector("#sync-btn");
-const syncStatus = document.querySelector("#sync-status");
 const dateTimeFormat = new Intl.DateTimeFormat("zh-CN", {
   timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short",
 });
@@ -33,7 +34,6 @@ const state = {
     },
   },
   pollTimer: null,
-  syncTimer: null,
 };
 
 const LABELS = {
@@ -200,50 +200,6 @@ function kpi(title, value, sub, subClass = "") {
   );
 }
 
-/* ---------- Daily Sync ---------- */
-async function pollSyncStatus(announce = false) {
-  clearTimeout(state.syncTimer);
-  try {
-    const st = await api("/api/market/sync/status");
-    if (st.status === "running") {
-      syncBtn.disabled = true;
-      syncBtn.textContent = "同步中…";
-      syncStatus.textContent = "后台运行中";
-      state.syncTimer = setTimeout(() => pollSyncStatus(true), 800);
-    } else {
-      syncBtn.disabled = false;
-      syncBtn.textContent = "同步数据";
-      syncStatus.textContent = st.status === "error" ? "同步失败"
-        : st.status === "done" ? (st.error ? "部分同步" : "已同步") : "尚未同步";
-      syncStatus.title = [st.last_synced_at && `最近同步 ${dateTimeFormat.format(new Date(st.last_synced_at))}`, st.error]
-        .filter(Boolean).join(" · ");
-      if (announce && st.status === "done") {
-        showToast(st.error ? `同步完成（${st.error}）` : `已同步最新行情（新增 ${st.appended} 条）`);
-        if (state.view === "overview" || state.view === "market") render();
-      } else if (announce && st.status === "error") {
-        showToast(st.error || "行情同步失败", true);
-      }
-    }
-  } catch {
-    syncBtn.disabled = false;
-    syncBtn.textContent = "同步数据";
-    syncStatus.textContent = "状态不可用";
-  }
-}
-
-syncBtn.addEventListener("click", async () => {
-  syncBtn.disabled = true;
-  syncBtn.textContent = "同步中…";
-  try {
-    await api("/api/market/sync", { method: "POST", body: {} });
-    pollSyncStatus(true);
-  } catch (err) {
-    syncBtn.disabled = false;
-    syncBtn.textContent = "同步数据";
-    showToast(err.message, true);
-  }
-});
-
 bookSelect.addEventListener("change", () => {
   state.bookId = bookSelect.value;
   render();
@@ -251,6 +207,11 @@ bookSelect.addEventListener("change", () => {
 
 /* ---------- Overview ---------- */
 let overviewReturn = null;
+
+function currentMarketBrief() {
+  const mounted = app.querySelector(".market-brief");
+  return mounted?.dataset.route === location.hash ? mounted : marketBrief(api);
+}
 
 async function renderOverview() {
   const bookId = state.bookId;
@@ -313,8 +274,12 @@ async function renderOverview() {
     ...(ov.invalidated_holdings || []).map(p => el("button", { class: "btn btn-sm",
       onclick: () => go("decision", p.symbol) }, `${p.symbol} · 预案失效，选择存量持仓处置`)),
     !(ov.risk_exits || []).length ? el("span", { class: "muted" }, "暂无待执行风险退出") : null);
-  app.replaceChildren(risks, el("div", { class: "grid-2" }, accountCard, todoBar));
+  const brief = currentMarketBrief();
+  const urgent = ov.risk_exits?.length || ov.invalidated_holdings?.length;
+  app.replaceChildren(...(urgent ? [risks, brief] : [brief, risks]), el("div", { class: "grid-2" }, accountCard, todoBar));
   if (origin) {
+    await brief.ready;
+    if (!todoBar.isConnected) return;
     todoBar.querySelectorAll("button")[ov.review_todos.indexOf(origin.todo)]?.focus({ preventScroll: true });
     window.scrollTo(0, origin.scrollY);
     overviewReturn = null;
@@ -377,7 +342,7 @@ async function renderMarket() {
   }
   if (!isCurrent()) return;
   const scroll = displayedMarketTheme === theme ? window.scrollY : (themeState.scrollY || 0);
-  app.replaceChildren(controls, content);
+  app.replaceChildren(currentMarketBrief(), controls, content);
   displayedMarketTheme = theme;
   window.scrollTo(0, scroll);
 }
@@ -459,6 +424,7 @@ async function renderMarketWatchlist({ tradeDate, bookId, themeState, refresh })
   }
 
   function focusDetails(selected) {
+    const existingCard = app.querySelector(".stock-card");
     const m = selected.metrics;
     const d = selected.dossier;
     return el("div", { class: "strip-group" },
@@ -473,6 +439,8 @@ async function renderMarketWatchlist({ tradeDate, bookId, themeState, refresh })
           el("span", { class: thesisPillClass(d.thesis_status) }, `逻辑 · ${label(d.thesis_status)}`),
         ),
       ),
+      existingCard?.dataset.route === location.hash && existingCard.dataset.symbol === selected.symbol
+        ? existingCard : stockCard(api, selected.symbol),
       el("div", { class: "strip" },
         el("div", { class: "strip-label" }, m.trade_date ? `量价关系 · ${m.trade_date}` : "量价关系"),
         el("div", { class: "kpi-grid" },
@@ -827,8 +795,9 @@ async function renderDecision() {
             },
           }, "发起跟进研究"),
         ),
+        stockCard(api, f.symbol, f.followup_id),
       ))),
-    ) : null,
+    ) : stockCard(api, state.symbol),
   );
 
   app.replaceChildren(
@@ -1206,4 +1175,11 @@ async function render() {
 
 window.addEventListener("hashchange", render);
 render();
-pollSyncStatus();
+mountSync({ api, notify: showToast, formatTime: value => dateTimeFormat.format(new Date(value)),
+  etfView: () => state.view === "market" && state.market.theme === "etf",
+  refreshReports: () => { if (state.view === "overview" || state.view === "market") render(); },
+});
+
+window.addEventListener("research-updated", () => {
+  for (const card of app.querySelectorAll(".market-brief, .stock-card")) card.dispatchEvent(new Event("research-updated"));
+});

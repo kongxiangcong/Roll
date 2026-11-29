@@ -228,6 +228,18 @@ class ResearchDossiers:
         }
         payload = json_text(draft)
         with self._connect(write=True) as db:
+            if "source_result_id" in metadata:
+                source_id = metadata["source_result_id"]
+                if not isinstance(source_id, str) or not source_id:
+                    raise ValueError("草稿来源须提供研究结果标识")
+                source = db.execute(
+                    "SELECT target_type, target_id FROM research_result WHERE result_id=?",
+                    (source_id,),
+                ).fetchone() if db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='research_result'"
+                ).fetchone() else None
+                if not source or tuple(source) != ("stock", symbol):
+                    raise ValueError("草稿来源须为该股的已交付研究结果")
             # Each attempt reserves its ID as the dossier version before execution.
             tasks_exist = db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_attempt'"
@@ -253,16 +265,17 @@ class ResearchDossiers:
                        (draft["symbol"], draft["version"], draft["imported_at"], json_text(draft)))
         return draft
 
-    def draft(self, symbol, version=None):
+    def draft(self, symbol, version=None, *, source_result_id=None):
         with self._connect() as db:
             row = db.execute("""
                 SELECT payload FROM research_draft
                 WHERE symbol = ? AND (? IS NULL OR version = ?)
+                  AND (? IS NULL OR json_extract(payload, '$.source_result_id') = ?)
                 ORDER BY imported_at DESC, version DESC LIMIT 1
-            """, (symbol.upper(), version, version)).fetchone()
+            """, (symbol.upper(), version, version, source_result_id, source_result_id)).fetchone()
         return json.loads(row["payload"]) if row else None
 
-    def publish(self, symbol, version, reviewer, *, effective_at=None):
+    def publish(self, symbol, version, reviewer, *, effective_at=None, reviewed_markdown=None):
         symbol = symbol.upper()
         reviewer = reviewer.strip()
         if not reviewer:
@@ -275,6 +288,8 @@ class ResearchDossiers:
             if row is None:
                 raise ValueError(f"无此研究草稿：{symbol} {version}")
             draft = json.loads(row["payload"])
+            if reviewed_markdown is not None and draft["markdown"] != reviewed_markdown:
+                raise ValueError("草稿已更改，请重新打开并核对后发布")
             row = db.execute("""
                 SELECT payload FROM research_version WHERE symbol = ? AND version = ?
             """, (symbol, version)).fetchone()

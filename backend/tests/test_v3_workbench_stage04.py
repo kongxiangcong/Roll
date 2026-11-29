@@ -27,7 +27,7 @@ DECISION = "2026-11-27T16:00:00+08:00"
 SYMBOL = "600362.SH"
 
 
-def _seed_review_with_private_finding(tmp_path, monkeypatch, private_marker):
+def _seed_review_with_private_finding(tmp_path, monkeypatch, private_marker, *, extra_refs=()):
     from test_v3_review import NEXT_CLOSE, NEXT_OPEN, seed_trend
     from roll.v3 import research
     from roll.v3.storage import instant
@@ -83,7 +83,7 @@ invalidation_triggers:
 
     DecisionLedger(tmp_path).record_finding(
         key, SYMBOL, category="research_hypothesis", trigger_id="close-below-ten", now=NEXT_CLOSE,
-        reason=f"私有演练备注 {private_marker}：持仓成本偏高", evidence_refs=[ref],
+        reason=f"私有演练备注 {private_marker}：持仓成本偏高", evidence_refs=[ref, *extra_refs],
     )
     followup, = run(("research", "followups", SYMBOL, "--mode", "rehearsal", "--as-of", NEXT_CLOSE), data_dir=tmp_path)
     return {"registration_id": key, "plan_id": plan_id, "followup": followup, "as_of": NEXT_CLOSE, "version": version}

@@ -3,12 +3,12 @@ from datetime import date, time, timedelta
 from decimal import Decimal, InvalidOperation
 from itertools import groupby
 import math
-import threading
 
 from roll.market.calendar import extended_sessions, is_session, latest_session
 from roll.v3.etf_observations import ETF_SELECTION_RULES
 from roll.v3.account import AccountLedger
 from roll.v3.market import DEFAULT_SOURCE_PRIORITY, LIVE_RUN, _SCHEMA as MARKET_SCHEMA, _choose, utc_timestamp
+from roll.v3.native_sync import NativeSyncRunner
 from roll.v3.market_sources import INDUSTRY_PROXY, sync_daily_market
 from roll.v3.plan import PlanLedger
 from roll.v3.research import ResearchDossiers
@@ -170,6 +170,12 @@ def _pool_members(data_dir, account):
     names = {item["symbol"]: item["name"] for item in saved}
     held = sorted({lot.symbol for lot in account.lots} | {r.symbol for r in account.receivables}) if account else []
     return names, list(dict.fromkeys([*names, *held]))
+
+
+def tracked_symbols(data_dir, *, book_id="real", as_of=None):
+    """Return the watchlist and symbols represented in the visible account."""
+    _, symbols = _pool_members(data_dir, _read_account(data_dir, book_id, instant(as_of)))
+    return symbols
 
 
 def _market_metrics(db, symbols, *, end, cutoff):
@@ -498,24 +504,22 @@ def build_overview(data_dir, *, book_id="real", as_of=None, include_watchlist=Tr
     }
 
 
-class MarketSyncRunner:
-    """Non-blocking daily market sync runner that never invokes any research harness."""
+class MarketSyncRunner(NativeSyncRunner):
+    """Non-blocking daily market acquisition."""
 
     def __init__(self, data_dir, *, sync_fn=sync_daily_market):
         self.data_dir = data_dir
         self._sync_fn = sync_fn
-        self._lock = threading.Lock()
+        super().__init__()
         self._state = {
             "status": "idle", "last_synced_at": None, "appended": 0,
             "symbols": [], "error": None,
         }
 
-    def status(self):
+    def start(self, symbols=None, *, start="2020-01-02", refresh=False, on_complete=None):
         with self._lock:
-            return dict(self._state)
-
-    def start(self, symbols=None, *, start="2020-01-02", refresh=False):
-        with self._lock:
+            if on_complete:
+                self._on_complete.append(on_complete)
             if self._state["status"] == "running":
                 return dict(self._state)
             chosen = list(dict.fromkeys([
@@ -531,24 +535,13 @@ class MarketSyncRunner:
         def _worker():
             try:
                 result = self._sync_fn(self.data_dir, symbols=chosen, start=start, refresh=refresh)
-                with self._lock:
-                    self._state = {
-                        "status": "done",
-                        "last_synced_at": utc_timestamp(None),
-                        "appended": result.get("appended", 0),
-                        "symbols": chosen,
-                        "error": None if not result.get("failures") else f"{len(result['failures'])} 项区间未拉取成功",
-                    }
+                final = {
+                    "status": "done", "last_synced_at": utc_timestamp(None), "appended": result.get("appended", 0),
+                    "error": None if not result.get("failures") else f"{len(result['failures'])} 项区间未拉取成功",
+                }
             except Exception as error:
-                with self._lock:
-                    self._state = {
-                        "status": "error",
-                        "last_synced_at": self._state["last_synced_at"],
-                        "appended": 0,
-                        "symbols": chosen,
-                        "error": str(error),
-                    }
+                final = {"status": "error", "error": str(error)}
+            self._finish(final)
 
-        thread = threading.Thread(target=_worker, name="roll-market-sync", daemon=True)
-        thread.start()
+        self._start_worker(_worker, "roll-market-sync")
         return self.status()

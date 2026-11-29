@@ -33,6 +33,9 @@ def _validate(raw, public):
     ids = set(public["evidence_ids"])
     if any(set(f["evidence_refs"]) - ids for f in reply["findings"]):
         raise ValueError("研究判断引用未冻结的可读证据")
+    hypotheses = {h["id"] for h in reply["hypotheses"]}
+    if any(set(f["hypothesis_ids"]) - hypotheses for f in reply["findings"]):
+        raise ValueError("研究判断引用未交付的假设")
     removed = []
     for hypothesis in reply["hypotheses"]:
         tags = hypothesis["depends_on"]
@@ -64,10 +67,11 @@ def market_question(question):
 
 class ResearchService:
     def __init__(self, data_dir, provider=None, executor=None, clock=instant, *, executor_name=None, timeout=180,
-                 scenarios=None):
+                 scenarios=None, runner=None, start_acquisition=None):
         self.data_dir = data_dir
+        self.start_acquisition = start_acquisition
         self.provider = provider
-        self.runner = scenario_runner(data_dir)
+        self.runner = runner if runner is not None else scenario_runner(data_dir)
         self.executor = executor if executor is not None else select_harness(data_dir, executor_name, timeout) or OfflineExecutor()
         self.clock = clock
         self.scenarios = SCENARIOS if scenarios is None else scenarios
@@ -79,50 +83,74 @@ class ResearchService:
             yield db
 
     def run(self, *, target_type, target_id, as_of, scenario_id=None, question=None,
-            purpose="LIVE_RUN", refresh_range=None, thread_kind=None, request_id=None):
-        return self._run(target_type=target_type, target_id=target_id, as_of=as_of, scenario_id=scenario_id,
-                         question=question, purpose=purpose, refresh_range=refresh_range, thread_kind=thread_kind,
-                         request_id=request_id, provider=self.provider)
+            purpose="LIVE_RUN", refresh_range=None, thread_kind=None, request_id=None, background: bool = False,
+            followup_id=None):
+        followup = None
+        if followup_id:
+            from roll.v3.research_tasks import public_review_followup
 
-    def sync(self, *, as_of, target_id="CN", purpose="LIVE_RUN"):
+            symbol, recorded_at, followup, _ = public_review_followup(self.data_dir, followup_id)
+            if target_type != "stock" or symbol != target_id or instant(recorded_at) > instant(as_of):
+                raise ValueError("复盘线索与研究标的或截止时点不符")
+        return self._run(target_type=target_type, target_id=target_id, as_of=as_of, scenario_id=scenario_id,
+                         question=(question or "").strip() or None, purpose=purpose, refresh_range=refresh_range, thread_kind=thread_kind,
+                         request_id=request_id, provider=self.provider, background=background, followup=followup)
+
+    def sync(self, *, as_of=None, target_id="CN", purpose="LIVE_RUN", etf=None):
         from roll.v3.research_sync import prepare_sync
-        request = dict(intent="sync", target_type="market", target_id=target_id, as_of=timestamp(as_of),
+        initial_cutoff = timestamp(as_of or self.clock())
+        request = dict(intent="sync", target_type="market", target_id=target_id, as_of=initial_cutoff,
                        purpose=purpose, request_id=identity("sync"), requested_at=timestamp(self.clock()))
         report, provider = prepare_sync(self, request)
         layers = {}
         for scenario_id in ("market_long", "market_mid", "market_short"):
-            outcome = self._run(target_type="market", target_id=target_id, scenario_id=scenario_id, as_of=as_of,
+            outcome = self._run(target_type="market", target_id=target_id, scenario_id=scenario_id, as_of=initial_cutoff,
                                 purpose=purpose, request_id=request["request_id"], provider=provider, background=True)
             with self.database() as db:
                 layers[scenario_id] = layer_status(db, request["request_id"], scenario_id, outcome)
+        if self.start_acquisition:
+            def recheck():
+                cutoff = self.clock() if as_of is None and purpose == "LIVE_RUN" else initial_cutoff
+                self._run(target_type="market", target_id=target_id, as_of=cutoff, purpose=purpose,
+                          request_id=request["request_id"], provider=provider, background=True)
+
+            report.update(self.start_acquisition(symbols=list(report["stock_status"]), etf=etf, on_complete=recheck))
         receipt = {**report, "request_id": request["request_id"], "as_of": request["as_of"],
                    "target_id": target_id, "purpose": purpose, "layers": layers}
         with self.database(write=True) as db:
             db.execute("INSERT INTO research_sync_receipt VALUES (?,?)", (request["request_id"], json_text(receipt)))
         return receipt
 
-    def sync_receipt(self, request_id):
+    def sync_receipt(self, request_id, *, include_rechecks=False):
         with self.database() as db:
             row = db.execute("SELECT record FROM research_sync_receipt WHERE request_id=?", (request_id,)).fetchone()
-        if row is None:
-            raise ValueError(f"同步回执不存在 {request_id}")
-        return json.loads(row[0])
+            if row is None:
+                raise ValueError(f"同步回执不存在 {request_id}")
+            receipt = json.loads(row[0])
+            if include_rechecks:
+                original = {layer["check_id"] for layer in receipt["layers"].values()}
+                rows = db.execute("SELECT check_id, record FROM research_sync_log "
+                                  "WHERE json_extract(record, '$.request.request_id')=? ORDER BY rowid", (request_id,))
+                subsequent = [json.loads(record) for check_id, record in rows if check_id not in original]
+                if subsequent:
+                    receipt["subsequent_checks"] = subsequent
+            return receipt
 
     def wait(self, attempt_id, timeout=None):
         self.runner.wait(attempt_id, timeout=timeout)
         return self.attempt(attempt_id)
 
     def _run(self, *, target_type, target_id, as_of, scenario_id=None, question=None,
-             purpose="LIVE_RUN", refresh_range=None, thread_kind=None, request_id=None, provider, background=False):
+             purpose="LIVE_RUN", refresh_range=None, thread_kind=None, request_id=None, provider, background=False, followup=None):
         request_id = request_id or identity("request")
         thread_kind = thread_kind or ("adhoc" if question else "canonical")
         cross_horizon = False
         if scenario_id is None and target_type == "market" and thread_kind == "adhoc":
             scenario_id, cross_horizon = market_question(question or "")
         if scenario_id is None and target_type == "market":
-            return [self.run(target_type=target_type, target_id=target_id, as_of=as_of, scenario_id=layer,
+            return [self._run(target_type=target_type, target_id=target_id, as_of=as_of, scenario_id=layer,
                              purpose=purpose, question=question, refresh_range=refresh_range,
-                             request_id=request_id, thread_kind=thread_kind)
+                             request_id=request_id, thread_kind=thread_kind, provider=provider, background=background)
                     for layer in ("market_long", "market_mid", "market_short")]
         if thread_kind not in ("canonical", "adhoc"):
             raise ValueError("未知研究线程类型")
@@ -135,6 +163,10 @@ class ResearchService:
         request = dict(target_id=target_id, target_type=target_type, scenario_id=scenario_id, request_id=request_id,
                        purpose=purpose, as_of=timestamp(as_of), requested_at=timestamp(self.clock()),
                        refresh_range=refresh_range, question=question)
+        if target_type == "stock" and current_stock and thread_kind == "canonical" and followup is None:
+            followup = current_stock["public_input"].get("followup")
+        if followup:
+            request["followup"] = followup
         if purpose == "RECONSTRUCTED_RESEARCH":
             from roll.v3.research_availability import RECONSTRUCTION_NOTICE
             request["usage_notice"] = RECONSTRUCTION_NOTICE
@@ -176,10 +208,13 @@ class ResearchService:
             unchanged = unchanged_new_dependencies(current_stock, extra_dependencies, rows)
         fingerprint = input_fingerprint(metrics, [r for r in rows if r["series"] not in unchanged],
                                         [g for g in gaps if g["series"] not in unchanged], response["materials"])
+        if followup:
+            fingerprint = digest([fingerprint, followup])
         reuse_key = digest([target_id, scenario_id, fingerprint, *methods.values()])
         base = dict(target_type=target_type, target_id=target_id, scenario_id=scenario_id, purpose=purpose,
                     thread_kind=thread_kind, reuse_key=reuse_key, input_fingerprint=fingerprint, snapshot_id=snapshot["snapshot_id"],
-                    basis_date=metrics.get("basis_date", max((r["period_date"] for r in rows), default=None)), **methods)
+                    basis_date=metrics.get("basis_date") or metrics.get("period_date")
+                    or max((r["period_date"] for r in rows), default=None), **methods)
         if "usage_notice" in request:
             base["header"] = request["usage_notice"]
         reason, changes = compare(previous if parent else None, rows, methods, response["materials"])
@@ -200,9 +235,9 @@ class ResearchService:
             with self.database(write=True) as db:
                 result = canonical_hit(db, base)
                 if result:
-                    check = dict(**base, check_id=identity("check"), request=request, decision_reason="reused",
-                                 attempt_id=None, result_id=result["result_id"])
-                    db.execute("INSERT INTO research_sync_log VALUES (?,?)", (check["check_id"], json_text(check)))
+                    check = {**base, "check_id": identity("check"), "request": request, "decision_reason": "reused",
+                             "basis_date": result["basis_date"], "attempt_id": None, "result_id": result["result_id"]}
+                    log_check(db, check)
                     return result
                 failed = db.execute(
                     "SELECT attempt_id FROM research_attempt WHERE json_extract(receipt, '$.reuse_key')=? "
@@ -235,8 +270,13 @@ class ResearchService:
             check = dict(**base, check_id=identity("check"), request=request,
                          decision_reason="insufficient_evidence", attempt_id=None, result_id=result["result_id"])
             with self.database(write=True) as db:
-                archive(db, result)
-                db.execute("INSERT INTO research_sync_log VALUES (?,?)", (check["check_id"], json_text(check)))
+                prior = canonical_hit(db, base, insufficient=True, parent=parent) if thread_kind == "canonical" else None
+                if prior:
+                    result = prior
+                    check["result_id"] = prior["result_id"]
+                else:
+                    archive(db, result)
+                log_check(db, check)
             return result
         execution = dict(public_input=public, prompt=scenario.prompt, schema=ScenarioReply.model_json_schema(),
                          model_id=methods["executor_model_id"])
@@ -338,8 +378,8 @@ class ResearchService:
         from roll.v3.research_runner import recover_orphans
         return recover_orphans(self.data_dir)
 
-    def retry(self, attempt_id):
-        return self._retry(attempt_id, background=False, request=None)
+    def retry(self, attempt_id, *, background=False):
+        return self._retry(attempt_id, background=background, request=None)
 
     def _retry(self, attempt_id, *, background, request):
         previous = self.attempt(attempt_id)
@@ -393,12 +433,12 @@ class ResearchService:
         from roll.v3.research_upstream import stock_status
         return stock_status(self, target_id, timestamp(as_of), purpose)
 
-    def confirm_display(self, result_id, *, fulfilled_ids=()):
+    def confirm_display(self, result_id, *, fulfilled_ids=(), displayed_hypothesis_ids=None):
         from roll.v3.research_hypotheses import confirm
 
         result = self.replay(result_id)
         with self.database(write=True) as db:
-            return confirm(db, result, timestamp(self.clock()), set(fulfilled_ids))
+            return confirm(db, result, timestamp(self.clock()), set(fulfilled_ids), displayed_hypothesis_ids)
 
     def hypothesis_history(self, target_id, purpose="LIVE_RUN"):
         from roll.v3.research_hypotheses import history
@@ -413,9 +453,9 @@ class ResearchService:
     def _open_hypotheses(self, current, as_of):
         if not current:
             return []
-        closed = {r["hypothesis"]["id"] for r in self.hypothesis_history(current["target_id"], current["purpose"])
-                  if as_of is None or instant(r["confirmed_at"]) <= instant(as_of)}
-        return [h for h in current["payload"]["hypotheses"] if h["id"] not in closed][:5]
+        from roll.v3.research_hypotheses import open_hypotheses
+
+        return open_hypotheses(current, self.hypothesis_history(current["target_id"], current["purpose"]), as_of)
 
     def sync_log(self):
         with self.database() as db:

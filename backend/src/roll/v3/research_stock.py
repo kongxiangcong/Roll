@@ -3,6 +3,7 @@ from collections import defaultdict
 from math import prod
 import re
 
+from roll.v3.industry_sources import INDUSTRIAL_METALS, STOCK as JIANGXI_COPPER
 from roll.v3.market_research import _coverage, _daily_return, _effective, _number, _windows
 from roll.market.calendar import lookback_sessions
 from roll.v3.research_short import _dependency
@@ -107,18 +108,22 @@ def _pct(value):
 
 def initial_hypotheses(public):
     question = public.get("question") or ""
+    memberships = public["precomputed_metrics"]["memberships"]
+    tags = ["industry:" + m["index_symbol"] for m in memberships if m["effective_start"] <= public["basis_date"]
+            <= (m.get("effective_end") or public["basis_date"])]
+    copper_context = (not question and public["target_id"] == JIANGXI_COPPER and
+                      (f"industry:{INDUSTRIAL_METALS}" in tags or
+                       any(row["series"] == "commodity:copper" for row in public["observations"]) or
+                       any("铜" in section["markdown"] for _, section in financial_sections(public["materials"]))))
     topics = []
-    if "自产" in question and "铜" in question:
+    if copper_context or ("自产" in question and "铜" in question):
         topics.append(("mine-margin", "自产矿是否受益铜价？", "自产铜精矿分部毛利随铜价上升", "分部毛利下降或披露显示价格收益被成本抵消"))
-    if "外购" in question or "TC/RC" in question.upper():
+    if copper_context or "外购" in question or "TC/RC" in question.upper():
         topics.append(("smelting-margin", "外购精矿冶炼毛利能否抵御 TC/RC 下行压力？", "加工费下行时冶炼分部仍能保持毛利",
                        "加工费下降且冶炼利润受压"))
     if not topics:
         topics.append(("relative-performance", question or "相对行业表现能否延续？", "后续同窗相对收益持续改善",
                        "后续同窗相对收益转弱"))
-    memberships = public["precomputed_metrics"]["memberships"]
-    tags = ["industry:" + m["index_symbol"] for m in memberships if m["effective_start"] <= public["basis_date"]
-            <= (m.get("effective_end") or public["basis_date"])]
     return [dict(id=key, proposition=prop, status="pending_evidence", expected_signal=signal,
                  counter_evidence_condition=counter, depends_on=sorted(set(tags)),
                  next_check_event="下期公开财报的主营分部表与经营讨论" if key != "relative-performance" else "下一完整交易日行情")
@@ -149,7 +154,7 @@ def stock_recheck(public):
                 continue
             findings.append(dict(dimension="反证" if status in ("weakened", "falsified") else "分部披露", kind="interpretation",
                                  statement=f"{section['title']}（{section['locator']}）：{body}",
-                                 evidence_refs=[material["id"]]))
+                                 evidence_refs=[material["id"]], hypothesis_ids=[previous["id"]]))
             rank = {"pending_evidence": 0, "supported": 1, "weakened": 2, "falsified": 3}
             if rank[status] > rank[hypothesis["status"]]:
                 hypothesis["status"] = status

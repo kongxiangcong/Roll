@@ -232,6 +232,18 @@ class DecisionLedger:
             records = self._registered(db, book_id, start=start, end=end, as_of=clock, mode=mode)
             return [self._view(db, record, clock) for record in records]
 
+    def research_followup(self, followup_id):
+        with database(self.data_dir) as db:
+            ensure_schema(db, _SCHEMA)
+            row = db.execute("""
+                SELECT recorded_at, json_extract(payload, '$.research_followup') AS item
+                FROM forward_event WHERE kind='finding'
+                AND json_extract(payload, '$.research_followup.followup_id')=? ORDER BY seq LIMIT 1
+            """, (followup_id,)).fetchone()
+        if not row:
+            raise ValueError(f"无此复盘跟进线索：{followup_id}")
+        return {**json.loads(row["item"]), "recorded_at": row["recorded_at"]}
+
     def research_followups(self, symbol, *, mode="live", as_of=None):
         cutoff = utc_timestamp(as_of)
         with database(self.data_dir) as db:

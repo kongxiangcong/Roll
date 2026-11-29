@@ -19,9 +19,11 @@ def test_registered_and_current_plan_navigation():
         dict(name="江西铜业", symbol=symbol, registration_id="record", label="待结算影子", kind="settle")
     ])
     responses = {
+        "/api/research/results": {"layers": {}, "followups": [], "followup_attempts": [], "history": []},
         "/api/overview": overview, "/api/reviews/record": registration, "/api/plans": [current],
         "/api/reviews": [], "/api/watchlist": [], f"/api/strategies/{symbol}": [],
         f"/api/research/{symbol}/followups": [], "/api/market/sync/status": {},
+        "/api/market/etf/sync/status": {"status": "idle"},
     }
     requests = []
 

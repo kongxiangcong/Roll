@@ -1,7 +1,7 @@
 """Visibility of one observed version inside a research-purpose snapshot."""
 import json
 
-from roll.v3.market import LIVE_RUN, STRICT_HISTORICAL_AS_OF, utc_timestamp
+from roll.v3.market import LEGACY_RESEARCH_RULES, LIVE_RUN, STRICT_HISTORICAL_AS_OF, utc_timestamp
 from roll.v3.storage import session_time
 
 RECONSTRUCTION_NOTICE = (
@@ -36,6 +36,12 @@ def research_visible_at(row, snapshot):
             return None
         return max(disclosed, actual, available)
     if mode == LIVE_RUN:
+        # Native price/industry imports use receipt as their live consumption time.
+        # Normalized scenario feeds carry their own explicit availability contract.
+        if (not available and snapshot.get("selection_rules_version") != LEGACY_RESEARCH_RULES
+                and row["series"] in ("daily_bar", "adjustment_factor", "industry_membership")
+                and "scenario_unit" not in payload):
+            available = actual
         if row["reconstruction_only"] or not available:
             return None
         return max(t for t in (actual, available, disclosed) if t)

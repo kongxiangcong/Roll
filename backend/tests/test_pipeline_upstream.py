@@ -150,3 +150,19 @@ def test_native_industry_update_marks_an_active_sector_hypothesis(tmp_path):
     reminder = service.stock_status(STOCK, as_of="2026-11-27T18:00:00+08:00")
     assert reminder["stale_by_upstream"]
     assert list(reminder["updates"]) == ["industry:" + INDUSTRY]
+
+
+def test_stock_card_reminders_use_displayed_head_waterline(tmp_path):
+    from fastapi.testclient import TestClient
+    from roll.v3.web import create_app
+
+    stock = "600362.SH"
+    app = create_app(tmp_path, research_provider=lambda _: {"observations": [stock_row(stock)]},
+                     clock=lambda: "2025-12-19T18:00:00+08:00")
+    with TestClient(app) as client:
+        # The explicit cutoff differs from the default view clock.
+        app.state.research_service.run(target_type="stock", target_id=stock, as_of=CUTOFF)
+        card = client.get("/api/research/results", params={"target_type": "stock", "target_id": stock}).json()
+        head = card["layers"]["stock_initial"]["current"]
+        replay = client.get("/api/research/results", params={"result_id": head["result_id"]}).json()
+        assert card["stock_status"]["consumed_waterline"] == replay["public_input"]["snapshot"]["max_seq"] > 0

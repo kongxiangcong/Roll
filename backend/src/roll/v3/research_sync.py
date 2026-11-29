@@ -4,11 +4,11 @@ from roll.v3.etf_basket import build_etf_daily_report
 from roll.v3.etf_observations import DISCLOSURE_SERIES, ETF_SERIES
 from roll.v3.industry import build_industry_report
 from roll.v3.market import append_observations
-from roll.v3.overview import build_market_watchlist
+from roll.v3.overview import build_market_watchlist, tracked_symbols
+from roll.v3.research_local_inputs import imported_documents
 from roll.v3.research_materials import material_records
 from roll.v3.research_series import _observation_records, series_request, storage_key
 from roll.v3.review import DecisionLedger
-from roll.v3.watchlist import list_watchlist
 
 
 def _sync_dependencies(service):
@@ -26,7 +26,7 @@ def _materials_for(materials, request):
 
 def prepare_sync(service, request):
     path = service.data_dir
-    symbols = [item["symbol"] for item in list_watchlist(path)]
+    symbols = tracked_symbols(path, as_of=request["as_of"])
     request = {**request, "target_type": "market", "scenario_id": "global_sync", "intent": "sync",
                "watch_symbols": symbols, "native_series": ["daily_bar", "adjustment_factor", "industry_index",
                        "industry_membership", *ETF_SERIES, *DISCLOSURE_SERIES, "announcement"]}
@@ -45,7 +45,8 @@ def prepare_sync(service, request):
     records = _observation_records(rows, request["target_id"], names)
     materials = batch.get("materials", [])
     for symbol in symbols:
-        disclosure = [item for item in materials if (item.get("target_id") or item.get("symbol")) == symbol]
+        disclosure = imported_documents(path, symbol)
+        disclosure.extend(item for item in materials if (item.get("target_id") or item.get("symbol")) == symbol)
         if disclosure:
             _, stock_materials, _ = material_records(
                 {**request, "target_type": "stock", "target_id": symbol}, {"materials": disclosure})

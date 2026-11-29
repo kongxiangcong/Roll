@@ -15,7 +15,7 @@ from roll.v3.development_experiment import PRESET_ID, development_preset
 from roll.v3.development_interpretation import is_development
 from roll.v3.development_replay import prepare_development, read_development_receipt
 from roll.v3.etf_basket import build_etf_daily_report
-from roll.v3.etf_basket_versions import FIXED_BASKET_VERSION, list_comparison_baskets
+from roll.v3.etf_basket_versions import list_comparison_baskets
 from roll.v3.etf_history import build_etf_history_report
 from roll.v3.etf_replay import freeze_etf_report, replay_etf_report
 from roll.v3.etf_sync import EtfSyncRunner
@@ -30,6 +30,8 @@ from roll.v3.plan import PlanLedger, generate_plans
 from roll.v3.decision_controls import cancel_exit, conditions, request_exit, resolve_condition
 from roll.v3.watchlist import set_tracking, add_watchlist, list_watchlist, remove_watchlist, reorder_watchlist
 from roll.v3.research import ResearchDossiers
+from roll.v3.research_pipeline import ResearchService
+from roll.v3.research_web import EtfSyncInput, research_router
 from roll.v3.research_runner import ResearchRunner
 from roll.v3.research_tasks import (
     _DEFAULT_HARNESS,
@@ -64,6 +66,7 @@ class DraftInput(BaseModel):
 class PublicationInput(BaseModel):
     version: str
     reviewer: str
+    reviewed_markdown: str | None = None
     effective_at: str | None = None
 
 
@@ -220,12 +223,6 @@ class MarketSyncInput(BaseModel):
     refresh: bool = False
 
 
-class EtfSyncInput(BaseModel):
-    trade_date: date
-    basket_version: str = FIXED_BASKET_VERSION
-    refresh: bool = False
-
-
 class EtfReportInput(BaseModel):
     trade_date: date | None = None
     basket_version: str | None = None
@@ -236,10 +233,20 @@ class EtfReportInput(BaseModel):
     disclosure_cutoff: str | None = None
 
 
-def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=sync_daily_market):
+def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=sync_daily_market,
+               research_provider=None, scenario_executor=None, clock=instant):
     runner = ResearchRunner(data_dir, default_executor=research_executor)
     sync_runner = MarketSyncRunner(data_dir, sync_fn=market_sync_fn)
     etf_sync_runner = EtfSyncRunner(data_dir)
+
+    def start_acquisition(*, symbols, etf, on_complete):
+        status = {"etf_sync": etf_sync_runner.start(**etf, on_complete=on_complete)} if etf else {}
+        if research_provider is None:
+            status["market_sync"] = sync_runner.start(symbols, on_complete=on_complete)
+        return status
+
+    service = ResearchService(data_dir, provider=research_provider, executor=scenario_executor, clock=clock,
+                              runner=runner, start_acquisition=start_acquisition)
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -247,9 +254,13 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
         try:
             yield
         finally:
+            sync_runner.wait()
+            etf_sync_runner.wait()
             runner.shutdown(wait=True)
 
     app = FastAPI(title="Roll 盘后工作台", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.state.research_service = service
+    app.include_router(research_router(service))
     app.state.research_runner = runner
     app.state.market_sync_runner = sync_runner
     dossiers = ResearchDossiers(data_dir)
@@ -523,8 +534,8 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
         return dossiers.version(symbol, version) if version else dossiers.active(symbol, as_of)
 
     @app.get("/api/research/{symbol}/drafts")
-    def read_draft(symbol: str, version: str | None = None):
-        return dossiers.draft(symbol, version)
+    def read_draft(symbol: str, version: str | None = None, source_result_id: str | None = None):
+        return dossiers.draft(symbol, version, source_result_id=source_result_id)
 
     @app.post("/api/research/{symbol}/drafts")
     def import_draft(symbol: str, draft: DraftInput):
@@ -536,7 +547,7 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
 
     @app.get("/api/research/{symbol}/followups")
     def followups(symbol: str, mode: str = "live", as_of: str | None = None):
-        return decisions.research_followups(symbol, mode=mode, as_of=as_of)
+        return decisions.research_followups(symbol, mode=mode, as_of=as_of or clock())
 
     @app.get("/api/experiments")
     def experiments(symbol: str):

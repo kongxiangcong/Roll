@@ -26,12 +26,17 @@ def log_check(db, check):
     db.execute("INSERT INTO research_sync_log VALUES (?,?)", (check["check_id"], json_text(check)))
 
 
-def canonical_hit(db, base):
+def canonical_hit(db, base, *, insufficient=False, parent=None):
+    # A gap receipt belongs to the effective version it offered for reference.
+    condition = "attempt_id IS NULL AND parent_result_id IS ?" if insufficient else "attempt_id IS NOT NULL"
+    args = [base[k] for k in ("target_type", "target_id", "scenario_id", "purpose", "reuse_key")]
+    if insufficient:
+        args.append(parent)
     row = db.execute("SELECT record FROM research_result WHERE target_type=? AND target_id=? "
                      "AND scenario_id=? AND purpose=? AND thread_kind='canonical' AND reuse_key=? "
-                     "AND attempt_id IS NOT NULL AND json_extract(record,'$.public_input.snapshot.as_of')<="
+                     f"AND {condition} AND json_extract(record,'$.public_input.snapshot.as_of')<="
                      "(SELECT as_of FROM data_snapshot WHERE snapshot_id=?) ORDER BY rowid DESC LIMIT 1",
-                     tuple(base[k] for k in ("target_type", "target_id", "scenario_id", "purpose", "reuse_key", "snapshot_id"))).fetchone()
+                     (*args, base["snapshot_id"])).fetchone()
     return json.loads(row[0]) if row else None
 
 

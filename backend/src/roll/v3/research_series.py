@@ -9,6 +9,8 @@ from roll.v3.market import (
     RESEARCH_SELECTION_RULES, append_observations, persist_snapshot, prepare_snapshot, read_snapshot, utc_timestamp,
 )
 from roll.v3.storage import database, instant
+from roll.v3.research_local_inputs import etf_inputs, imported_documents, native_flows
+from roll.v3.etf_observations import ETF_SERIES
 from roll.v3.research_materials import material_records
 from roll.v3.research_availability import version_hash
 
@@ -61,7 +63,11 @@ def ensure_series_ready(data_dir, dependencies, request, provider):
     except (OSError, TimeoutError) as error:
         response = {"gaps": [dict(series=d["series"], reason="fetch_failed",
                                   required_evidence=f"重新获取 {d['series']}：{error}") for d in dependencies]}
+    if native := response.get("native_observations"):
+        append_observations(data_dir, native)
     if request["target_type"] == "stock":
+        response = {**response, "materials": [*imported_documents(data_dir, request["target_id"]),
+                                              *response.get("materials", [])]}
         # Select memberships by purpose/cutoff before asking for each historical index.
         members = [r for r in response.get("observations", []) if r["series"] == "industry_membership"]
         append_observations(data_dir, _observation_records(members, request["target_id"], names))
@@ -99,9 +105,18 @@ def ensure_series_ready(data_dir, dependencies, request, provider):
     scope.append(dict(series=material_series, symbol=request["target_id"],
                       start=min(w["start"] for w in scope), end=str(end)))
     append_observations(data_dir, records + material_rows)
-    snapshot = persist_snapshot(data_dir, _selection(data_dir, request, scope))
+    selection = _selection(data_dir, request, scope)
+    members = {}
+    if request["scenario_id"] == "market_short":
+        flow_scope = next(w for w in scope if w["series"] == "market:etf_flow")
+        members, native_scope = etf_inputs(data_dir, request, flow_scope, selection["calendar_extension"])
+        selection["scope"].extend(native_scope)
+    snapshot = persist_snapshot(data_dir, selection)
     view = read_snapshot(data_dir, snapshot, series=None)
     selected, materials = _public_rows(view, names, material_series)
+    if members:
+        supplied = {row["period_date"] for row in selected if row["series"] == "market:etf_flow"}
+        selected.extend(native_flows(data_dir, snapshot, members, flow_scope, supplied))
     if request["target_type"] == "stock":
         selected = [r for r in selected if r["series"] != "daily_bar" or raw_price_basis(r)]
     if request["target_type"] == "industry":
@@ -137,6 +152,8 @@ def _fetch_industry_windows(data_dir, request, dependencies, scope, received, pr
     except (OSError, TimeoutError) as error:
         return {"gaps": [dict(series=d["series"], reason="fetch_failed", required_evidence=str(error))
                          for d in dependencies]}
+    if native := response.get("native_observations"):
+        append_observations(data_dir, native)
     return {**response, "observations": [r for r in response.get("observations", [])
                                          if storage_key(r["series"], r.get("symbol", request["target_id"])) in
                                          {("daily_bar", w["symbol"]) for w in scope}]}
@@ -192,8 +209,11 @@ def _public_rows(view, names, material_series):
     materials = []
     for row in view["observations"]:
         payload = row["payload"]
+        if row["series"] in ETF_SERIES:
+            continue
         if row["series"] == material_series:
-            materials.append(payload)
+            materials.append({**payload, "available_at": row["available_at"],
+                              "selected_available_at": row["selected_available_at"]})
             continue
         selected.append(dict(seq=row["seq"], symbol=row["symbol"], id=f"obs-{row['seq']}", series=names[row["series"], row["symbol"]],
                              period_date=row["trade_date"], source=row["source"], locator=row["source_ref"],
