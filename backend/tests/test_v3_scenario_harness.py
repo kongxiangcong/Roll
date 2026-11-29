@@ -76,7 +76,10 @@ def test_codex_runs_one_frozen_scenario_in_isolated_work_directory(tmp_path, mon
     work, public, prompt, schema, model = json.loads(capture.read_text())
     assert not Path(work).is_relative_to(tmp_path) and not Path(work).exists()
     assert public == result["public_input"] and prompt == SCENARIOS["market_short"].prompt
-    assert schema == ScenarioReply.model_json_schema() and model == result["executor_model_id"]
+    from roll.v3.codex_research import strict_output_schema
+
+    assert schema == strict_output_schema(ScenarioReply.model_json_schema()) and model == result["executor_model_id"]
+    assert "hypothesis_ids" in schema["$defs"]["Finding"]["required"]
     receipt = service.attempt(result["attempt_id"])
     assert receipt["cli_version"] == "codex-cli 0.172.0"
     assert json.loads((tmp_path / receipt["input_ref"]).read_bytes())["public_input"] == public

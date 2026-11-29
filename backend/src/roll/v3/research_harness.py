@@ -188,12 +188,35 @@ def record_input(public, receipt, data_dir):
     return prompt
 
 
+def _compact_scenario_public(public):
+    observations = public.get("observations") or []
+    if len(observations) <= 80:
+        return public
+    by_series = {}
+    for row in observations:
+        by_series.setdefault(row.get("series"), []).append(row)
+    kept = []
+    for rows in by_series.values():
+        ordered = sorted(rows, key=lambda r: (r.get("period_date") or "", r.get("id") or ""))
+        if len(ordered) <= 12:
+            kept.extend(ordered)
+        else:
+            kept.extend([ordered[0], *ordered[-10:]])
+    material_ids = [m["id"] for m in public.get("materials") or () if "id" in m]
+    return {
+        **public,
+        "observations": kept,
+        "observations_omitted_count": len(observations) - len(kept),
+        "evidence_ids": [row["id"] for row in kept if "id" in row] + material_ids,
+    }
+
+
 def harness_request(manifest):
     from roll.v3.research_tasks import preflight_gaps
 
     if "public_input" in manifest:
         from roll.v3.research_scenarios import ScenarioReply
-        return manifest["public_input"], manifest["prompt"], ScenarioReply, False
+        return _compact_scenario_public(manifest["public_input"]), manifest["prompt"], ScenarioReply, False
     if is_development(manifest):
         return manifest, DEVELOPMENT_INSTRUCTIONS, DevelopmentReply, False
     public = public_text(manifest)

@@ -77,6 +77,19 @@ SETTINGS = (
     "include_permissions_instructions=false", "skills.include_instructions=false", "cloud.skills.enabled=false",
     "orchestrator.mcp.enabled=false",
 )
+def strict_output_schema(node):
+    """Ensure every object schema lists all declared properties in required for Codex structured output."""
+    if isinstance(node, dict):
+        updated = {key: strict_output_schema(value) for key, value in node.items()}
+        if updated.get("type") == "object" and isinstance(updated.get("properties"), dict):
+            updated["required"] = list(updated["properties"])
+            updated.setdefault("additionalProperties", False)
+        return updated
+    if isinstance(node, list):
+        return [strict_output_schema(item) for item in node]
+    return node
+
+
 def configure_model(executable, work, env, run_process, instructions, response_model):
     catalog = run_process([executable, "debug", "models", "--bundled"], cwd=work, env=env)
     try:
@@ -93,7 +106,7 @@ def configure_model(executable, work, env, run_process, instructions, response_m
     model.pop("multi_agent_version", None)
     (work / "catalog.json").write_text(json.dumps({"models": [model]}))
     (work / "instructions.txt").write_text(instructions, encoding="utf-8")
-    (work / "response.json").write_text(json.dumps(response_model.model_json_schema()))
+    (work / "response.json").write_text(json.dumps(strict_output_schema(response_model.model_json_schema())))
 
 
 def attach_login(home, env):

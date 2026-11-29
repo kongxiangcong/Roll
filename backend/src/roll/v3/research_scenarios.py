@@ -57,27 +57,33 @@ class Scenario:
     depends_on: tuple[str, ...]
 
 
+SCENARIO_BASE = (
+    "仅使用本次输入 JSON 中提供的 precomputed_metrics、observations、materials 与 gaps 回答问题，严禁心算或编造外部事实。"
+    "输出的 scenario_id 与 prompt_version 须与输入一致；findings[].evidence_refs 必须且只能引用输入 evidence_ids 中的确切字符串 ID，"
+    "严禁自造或改写 ID；严格区分 fact 与 interpretation；hypotheses[].depends_on 仅从 allowed_dependencies 选取。"
+)
+
 SHORT = Scenario("market_short", SHORT_DEPENDENCIES, calculate_short,
                  "先比较指数、风格剪刀差和参与广度是否背离，广度解释仅限声明的池。"
                  "再核对资金数据，注明融资所属交易日与 T+1 可见性。ETF 净申赎估算含实物申赎，"
                  "不做等额现金或资金主体归因。缺少资金读数时保留有依据的广度结论。"
-                 "使用冻结证据 ID，区分事实、解释与待核实假设。",
+                 "使用冻结证据 ID，区分事实、解释与待核实假设。" + SCENARIO_BASE,
                  "market_short@v1", "market_short@v1", tuple(d["series"] for d in SHORT_DEPENDENCIES))
 MID = Scenario("market_mid", MID_DEPENDENCIES, calculate_mid,
-               "分列信用、需求印证、传导时滞及相对上版变化。缺一端标传导待核验。政策仅提措施、对象及生效时点。",
+               "分列信用、需求印证、传导时滞及相对上版变化。缺一端标传导待核验。政策仅提措施、对象及生效时点。" + SCENARIO_BASE,
                "market_mid@v1", "market_mid@v1", tuple(d["series"] for d in MID_DEPENDENCIES))
 LONG = Scenario("market_long", LONG_DEPENDENCIES, calculate_long,
-                "说明股债估值代理利差位置、走阔收窄及直接驱动，单列外部不确定性；高分位不能推断见底或胜率。",
+                "说明股债估值代理利差位置、走阔收窄及直接驱动，单列外部不确定性；高分位不能推断见底或胜率。" + SCENARIO_BASE,
                 "market_long@v1", "market_long@v1", tuple(d["series"] for d in LONG_DEPENDENCIES))
 STOCK_INITIAL = Scenario("stock_initial", STOCK_DEPENDENCIES, calculate_stock,
-                         "描述同窗相对表现和覆盖，经营判断须引用可读披露。提出一至三条可证伪跟踪假设。",
+                         "描述同窗相对表现和覆盖，经营判断须引用可读披露。提出一至三条可证伪跟踪假设。" + SCENARIO_BASE,
                          "stock_initial@v1", "stock@v1", ("macro:tsf_yoy", "macro:pmi_new_orders", "commodity:copper"))
 STOCK_RECHECK = Scenario("stock_recheck", STOCK_DEPENDENCIES, calculate_stock,
                          "先找不利证据，再逐条对照活跃假设、预期信号与证伪条件。引用新材料位置，"
-                         "给出 supported/weakened/falsified/pending_evidence、变化及下次核对事件。缺新依据时保持待查。",
+                         "给出 supported/weakened/falsified/pending_evidence、变化及下次核对事件。缺新依据时保持待查。" + SCENARIO_BASE,
                          "stock_recheck@v1", "stock@v1", STOCK_INITIAL.depends_on)
 INDUSTRY_CONTEXT = Scenario("industry_context", [d for d in STOCK_DEPENDENCIES if d["series"] in ("daily_bar", "industry_membership")],
-                            calculate_industry, "说明行业指数同窗收益及历史成分覆盖。", "industry_context@v1", "industry@v1", ())
+                            calculate_industry, "说明行业指数同窗收益及历史成分覆盖。" + SCENARIO_BASE, "industry_context@v1", "industry@v1", ())
 SCENARIOS = {s.scenario_id: s for s in (SHORT, MID, LONG, STOCK_INITIAL, STOCK_RECHECK, INDUSTRY_CONTEXT)}
 
 
