@@ -51,8 +51,11 @@ def _plan(data_dir, monkeypatch):
     version = StrategyRegistry(data_dir).freeze_default(
         fast=1, slow=2, frozen_at="2026-11-26T15:05:00+08:00",
     )["strategy"]["version"]
-    plan, = _cli(data_dir, monkeypatch, "plan", "--book-id", BOOK, "--as-of", CUTOFF, "--simulate",
-                 "--strategy-version", version, "--price-only")["plans"]
+    args = ("plan", "--book-id", BOOK, "--as-of", CUTOFF, "--simulate", "--strategy-version", version, "--price-only")
+    preview, = _cli(data_dir, monkeypatch, *args)["plans"]
+    assert preview["confirmation_status"] == "PREVIEW"
+    assert _show(data_dir, monkeypatch, CUTOFF)["remaining_commitment"] == "0"
+    plan, = _cli(data_dir, monkeypatch, *args, "--confirm", SYMBOL)["confirmed"]
     return plan
 
 
@@ -191,3 +194,96 @@ def test_a_new_decision_uses_the_cash_committed_by_the_order_on_the_previous_rev
     assert _cli(tmp_path, monkeypatch, "plan", "--plan-id", plan_id) == original
     account = _cli(tmp_path, monkeypatch, "account", "show", "--snapshot-id", original["account_snapshot_id"])
     assert account["available_cash"] == "1800"
+
+
+def test_compare_confirm_and_reconcile_two_simulated_opportunities(tmp_path, monkeypatch):
+    import pytest
+    from roll.v3 import strategy
+
+    second = "600150.SH"
+    protocol = json.loads(strategy._DEFAULT_PROTOCOL.read_text())
+    protocol["strategy"]["scope"]["symbols"].append(second)
+    fixture = tmp_path / "two-symbol-protocol.json"
+    fixture.write_text(json.dumps(protocol))
+    monkeypatch.setattr(strategy, "_DEFAULT_PROTOCOL", fixture)
+    baseline = _plan(tmp_path, monkeypatch)
+    plan_id = baseline["plan_id"]
+
+    def release(plan_id, event, at):
+        _cli(tmp_path, monkeypatch, "commitments", "release", "--book-id", BOOK, payload={
+            "plan_id": plan_id, "event_id": event, "effective_at": at, "known_at": at,
+        })
+
+    release(plan_id, "withdraw-before-order", CUTOFF)
+    append_observations(tmp_path, [
+        {"series": "daily_bar", "symbol": second, "trade_date": day, "source": "fixture",
+         "available_at": f"{day}T15:05:00+08:00", "received_at": f"{day}T15:05:00+08:00",
+         "payload": {"close": close, "prior_close": "9", "pre_close": "9", "trading_status": "trading"}}
+        for day, close in (("2026-11-26", "9"), ("2026-11-27", "9.9499"))
+    ])
+    args = ("plan", "--book-id", BOOK, "--as-of", CUTOFF, "--symbol", SYMBOL, "--symbol", second,
+            "--simulate", "--strategy-version", baseline["strategy_version"], "--price-only")
+    preview = _cli(tmp_path, monkeypatch, *args, "--compare")
+    assert second in preview["tradeoff"] and SYMBOL in preview["tradeoff"]
+    for p in preview["plans"]:
+        comparison = p["comparison"]
+        assert comparison["confirmable"]
+        assert Decimal(comparison["account"]["initial_cash"]) == 1800
+        assert comparison["risk"]["loss"] is None
+        assert comparison["evidence"]["validation"][0]["coverage_gap"]
+        assert comparison["terms"]["reference_price"] == "9.9499"
+    assert [(p["action"], Decimal(p["cash_reserved"])) for p in preview["plans"]] == [("BUY", 1000)] * 2
+    assert _show(tmp_path, monkeypatch, CUTOFF)["cash_available_to_allocate"] == "1800"
+    with pytest.raises(ValueError, match="组合超出"):
+        _cli(tmp_path, monkeypatch, *args, "--confirm", second, "--confirm", SYMBOL)
+    assert _show(tmp_path, monkeypatch, CUTOFF)["cash_available_to_allocate"] == "1800"
+
+    result = _cli(tmp_path, monkeypatch, *args, "--confirm", second)
+    confirmed, = result["confirmed"]
+    remaining, = result["plans"]
+    assert confirmed["symbol"] == second
+    assert remaining["symbol"] == SYMBOL and remaining["action"] == "WATCH"
+    assert _show(tmp_path, monkeypatch, CUTOFF)["cash_available_to_allocate"] == "800"
+
+    order = {"plan_id": confirmed["plan_id"], "order_id": "example", "status": "pending",
+             "event_id": "submitted", "effective_at": FILL_AT, "known_at": FILL_AT,
+             "broker_frozen": "1000", "broker_available_cash": "800"}
+    _cli(tmp_path, monkeypatch, "commitments", "order", "--book-id", BOOK, payload=order)
+    _fill(tmp_path, monkeypatch, confirmed["plan_id"], symbol=second, broker_order_id="example",
+          broker_available_after="800")
+    active = _cli(tmp_path, monkeypatch, "plan", "--book-id", BOOK, "--session", confirmed["session"])
+    updated = next(p for p in active if p["symbol"] == SYMBOL)
+    assert updated["revision"] > remaining["revision"]
+    assert updated["trigger_reason"] == "成交流水 broker-fill"
+    assert updated["account_known_at"] == updated["effective_at"]
+    assert updated["comparison"]["evidence"]["data_date"] == "2026-11-27"
+    assert "缺当日收盘" in updated["comparison"]["evidence"]["market_gap"]
+    assert updated["changes"]["account_snapshot_id"]["current"] == updated["account_snapshot_id"]
+    assert _cli(tmp_path, monkeypatch, "plan", "--plan-id", confirmed["plan_id"]) == confirmed
+    release(confirmed["plan_id"], "finish-local", FILL_AT)
+    funds = _show(tmp_path, monkeypatch, FILL_AT)
+    assert funds["remaining_commitment"] == funds["broker_frozen_offset"] == "600"
+    assert funds["cash_available_to_allocate"] == "800"
+    _cli(tmp_path, monkeypatch, "commitments", "order", "--book-id", BOOK, payload={
+        **order, "status": "cancelled", "event_id": "cancelled", "effective_at": CLOSE, "known_at": CLOSE,
+        "broker_frozen": "0", "broker_available_cash": "1400",
+    })
+    assert _show(tmp_path, monkeypatch, CLOSE)["cash_available_to_allocate"] == "1400"
+
+
+def test_legacy_unconfirmed_purchase_can_be_confirmed_without_a_prior_release(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from roll.v3.storage import database, json_text
+    original = _plan(tmp_path, monkeypatch)
+    legacy = {**original, "confirmation_status": "PENDING"}
+    with database(tmp_path, write=True) as db:
+        inputs = {k: v for k, v in legacy.items() if k not in {
+            "plan_id", "revision", "replaces_plan_id", "published_at", "changes"}}
+        db.execute("UPDATE plan_revision SET payload=?,input_hash=? WHERE plan_id=?",
+                   (json_text(legacy), sha256(json_text(inputs).encode()).hexdigest(), original["plan_id"]))
+    assert _show(tmp_path, monkeypatch, CUTOFF)["cash_available_to_allocate"] == "1800"
+    result = _cli(tmp_path, monkeypatch, "plan", "--book-id", BOOK, "--as-of", CUTOFF, "--simulate",
+                  "--price-only", "--strategy-version", original["strategy_version"], "--confirm", SYMBOL)
+    new, = result["confirmed"]
+    assert new["confirmation_status"] == "CONFIRMED" and new["replaces_plan_id"] == original["plan_id"]
+    assert _cli(tmp_path, monkeypatch, "plan", "--plan-id", original["plan_id"]) == legacy

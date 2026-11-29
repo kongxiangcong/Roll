@@ -14,7 +14,7 @@ from roll.market.calendar import LAST_NOTICE_DAY, is_session
 from roll.v3.industry_sources import (
     INDUSTRIAL_METALS, MEMBERSHIP_FIELDS, METALS_ETF, STOCK, fetch_shenwan, shenwan_observations,
 )
-from roll.v3.market import SHANGHAI, append_observations, get_snapshot, read_snapshot, utc_timestamp
+from roll.v3.market import SHANGHAI, append_observations, freeze_snapshot, get_snapshot, read_snapshot, utc_timestamp
 
 
 WINDOWS = (5, 10, 20, 60, 120)
@@ -232,6 +232,43 @@ def _industry_comparisons(sessions, securities, adjustments, memberships, stock,
                 reference, _windows(days, securities[benchmark], adjustments[benchmark]))
         result.append(comparison)
     return result
+
+
+def _scope(symbols, benchmark, start, day):
+    return [
+        dict(series=series, symbol=symbol, start=first, end=day)
+        for symbol in symbols
+        for series, first in (("daily_bar", start), ("adjustment_factor", start),
+                              ("industry_membership", "1900-01-01"))
+    ] + [dict(series="daily_bar", symbol=benchmark, start=start, end=day)]
+
+
+def industry_at(data_dir, snapshot_id, symbol, day, cutoff, db):
+    rows = read_snapshot(data_dir, snapshot_id, symbol=symbol, series="industry_membership", end=day,
+                         cutoff=cutoff, db=db)["observations"]
+    covering = []
+    for row in rows:
+        membership = row["payload"]
+        start, end = membership.get("effective_start"), membership.get("effective_end")
+        if start and end and start <= day <= end and membership.get("index_symbol"):
+            covering.append(membership["index_symbol"])
+    indices = set(covering)
+    return next(iter(indices)) if len(indices) == 1 else None
+
+
+def freeze_symbol_market(data_dir, symbols, start, day, cutoff, db, *, market_mode, market_as_of, dossiers):
+    scope = _scope(symbols, DEFAULT_BENCHMARK, start, day)
+    scope.extend(
+        dict(series="research_feature", symbol=symbol, start="1900-01-01", end=day)
+        for symbol, dossier in dossiers.items() if dossier and dossier.get("invalidation_triggers")
+    )
+    initial = freeze_snapshot(data_dir, as_of=market_as_of, use_mode=market_mode, scope=scope, db=db)
+    industries = {industry_at(data_dir, initial["snapshot_id"], symbol, day, cutoff, db) for symbol in symbols}
+    if industries - {None}:
+        scope.extend(dict(series="daily_bar", symbol=code, start=start, end=day)
+                     for code in sorted(industries - {None}))
+        return freeze_snapshot(data_dir, as_of=market_as_of, use_mode=market_mode, scope=scope, db=db)
+    return initial
 
 
 def _requested_end(snapshot, symbol, cutoff, requested):

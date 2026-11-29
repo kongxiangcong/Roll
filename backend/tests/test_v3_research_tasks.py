@@ -434,10 +434,11 @@ def test_industry_comparison_uses_aligned_five_session_return(tmp_path):
     assert evidence["document_id"] == task_cli(tmp_path, "show", receipt["task_id"])["manifest"]["market"]["reference"]
 
 @pytest.mark.parametrize("question", ["是否跑赢行业？", "最近收盘价是多少？"])
-def test_market_wording_prompts_for_precise_basis(tmp_path, snapshot, question):
+def test_market_wording_selects_the_relevant_evidence_basis(tmp_path, snapshot, question):
     path = material_file(tmp_path, "季报", excerpt="销售回款增加")
-    with pytest.raises(ValueError, match="--basis"):
-        start(tmp_path, snapshot, "--question", question, "--material", path)
+    receipt = start(tmp_path, snapshot, "--question", question, "--material", path)
+    task = task_cli(tmp_path, "show", receipt["task_id"])
+    assert task["manifest"]["basis"] == ("industry-comparison" if "行业" in question else "stock-close")
 
 @pytest.mark.parametrize("basis,dependency", [
     ("stock-close", "收盘价"), ("industry-comparison", "行业指数"),

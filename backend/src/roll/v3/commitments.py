@@ -110,12 +110,16 @@ def project_reservation(plan, events, fills, *, as_of, replacing_session, replac
     replacing = plan["session"] == replacing_session and (
         replacing_symbols is None or plan["symbol"] in replacing_symbols
     )
-    ordinary = residual if plan["latest"] == 1 and not replacing and plan["expires_at"] > as_of else _Allowance()
+    local = plan["locally_authorized"] and plan["latest"] == 1 and not replacing and plan["expires_at"] > as_of
+    ordinary = residual if local else _Allowance()
     condition = None
+    released = False
     orders = defaultdict(list)
     for event in events:
         event = dict(event) | {"payload": json.loads(event["payload"])}
-        if event["kind"] == "condition":
+        if event["kind"] == "release":
+            released = True
+        elif event["kind"] == "condition":
             condition = event
         else:
             orders[event["reference_id"]].append(event)
@@ -124,6 +128,9 @@ def project_reservation(plan, events, fills, *, as_of, replacing_session, replac
         condition = _fact_details(condition) | condition["payload"]
         if condition["status"] == "active" and condition["expires_at"] > as_of:
             conditional = residual
+
+    if released:
+        ordinary = conditional = _Allowance()
 
     order_details = []
     order_amount, order_quantity, offset = ZERO, 0, ZERO
@@ -141,6 +148,6 @@ def project_reservation(plan, events, fills, *, as_of, replacing_session, replac
         "expires_at": plan["expires_at"], "max_amount": money(cap.amount), "order_quantity": cap.quantity,
         "confirmed_fill_amount": money(confirmed.amount), "confirmed_fill_quantity": confirmed.quantity,
         "remaining_amount": money(amount), "remaining_quantity": quantity, "broker_frozen_offset": money(offset),
-        "condition": condition, "orders": order_details,
+        "released": released, "condition": condition, "orders": order_details,
     }
     return details, reservation

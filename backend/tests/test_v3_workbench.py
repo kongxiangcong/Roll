@@ -119,6 +119,10 @@ invalidation_triggers:
         assert evidence["trigger_id"] == "close-below-ten"
         assert evidence["plan_id"] == plan_id
         assert evidence["evidence_refs"] == [reference]
+        from roll.v3.decision_controls import conditions
+        constraint, = conditions(tmp_path, result["actual_book_id"], SYMBOL, NEXT_CLOSE)
+        assert constraint["kind"] == "entry_condition" and "close-below-ten" in constraint["reason"]
+        assert conditions(tmp_path, "real", SYMBOL, NEXT_CLOSE) == []
 
         publication_time = NEXT_CLOSE
         draft_v2 = """---

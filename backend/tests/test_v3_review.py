@@ -460,3 +460,115 @@ invalidation_triggers:
     assert risk_exit["action"] == "SELL"
     assert risk_exit["strategy_version"] is None
     assert risk_exit["reasons"]["P4"] == ["RISK_EXIT"]
+
+
+@pytest.mark.parametrize("choose", [True, False, "release"], ids=["confirm", "wait", "release"])
+def test_symbol_research_to_confirmed_registration_and_next_session_fill(tmp_path, monkeypatch, choose):
+    """Public commands, a temporary real-role ledger, synthetic research/admission evidence and quotes."""
+    from datetime import datetime
+    from roll.v3 import research_tasks, storage, strategy as strategies
+    from roll.v3.market import utc_timestamp
+    from roll.v3.cli import run
+    from roll.v3.storage import database
+    from roll.v3.strategy import _append_event
+
+    clock = DECISION
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.fromisoformat(clock).astimezone(tz)
+
+    monkeypatch.setattr(storage, "datetime", Clock)
+    second = "600150.SH"
+    protocol = json.loads(strategies._DEFAULT_PROTOCOL.read_text())
+    protocol["strategy"]["scope"]["symbols"].append(second)
+    fixture = tmp_path / "simulated-strategy.json"
+    fixture.write_text(json.dumps(protocol))
+    monkeypatch.setattr(strategies, "_DEFAULT_PROTOCOL", fixture)
+    strategy = seed_trend(tmp_path, opening="10.90")
+    quotes = tmp_path / "quotes.json"
+    quotes.write_text(json.dumps([dict(row, symbol=second) for row in json.loads(quotes.read_text())]))
+    cli(tmp_path, "market", "import", str(quotes))
+    with database(tmp_path, write=True) as db:
+        _append_event(db, strategy, "admitted", utc_timestamp(clock),
+                      {"forward_signoff_id": "synthetic-forward-signoff"})
+
+    offline = research_tasks.offline_executor
+
+    def synthetic_research(manifest):
+        result = offline(manifest)
+        draft = result["draft"]
+        draft.update(fundamental_gate="pass", thesis_status="intact", strategy_whitelist=[strategy],
+                     constraint_basis={field: {"evidence_refs": draft["evidence_refs"]}
+                                       for field in ("fundamental_gate", "thesis_status", "strategy_whitelist")})
+        return result
+
+    monkeypatch.setattr(research_tasks, "offline_executor", synthetic_research)
+
+    def invoke(*args):
+        return run(args, data_dir=tmp_path)
+
+    other = invoke("research", "task", "run", second, "--executor", "offline")
+    invoke("research", "publish", second, other["draft_version"], "--reviewer", "模拟研究者")
+    attempt = invoke("research", "task", "run", SYMBOL, "--executor", "offline")
+    published = invoke("research", "publish", SYMBOL, attempt["draft_version"], "--reviewer", "模拟研究者")
+    preview, = invoke("plan", "--compare", "--symbol", SYMBOL)["plans"]
+    assert preview["dossier_version"] == published["version"]
+    assert preview["action"] == "BUY"
+    if not choose:
+        waiting = invoke("review", "register", "--symbol", SYMBOL, "--symbol", second, "--confirmed-only")
+        assert all(entry["real_plan"]["action"] == "WATCH" for entry in waiting["plans"])
+        assert invoke("commitments", "show")["remaining_commitment"] == "0"
+        return
+    confirmed, = invoke("plan", "--confirm", SYMBOL)["confirmed"]
+    clock = "2026-11-27T17:00:00+08:00"
+    if choose == "release":
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({
+            "plan_id": confirmed["plan_id"], "event_id": "withdraw-confirmation",
+            "effective_at": clock, "known_at": clock,
+        })))
+        invoke("commitments", "release")
+        record = invoke("review", "register", "--symbol", second)
+        assert all(p["real_plan"]["action"] == "WATCH" for p in record["plans"])
+        assert invoke("commitments", "show")["remaining_commitment"] == "0"
+        assert invoke("plan", "--plan-id", confirmed["plan_id"]) == confirmed
+        return
+    record = invoke("review", "register", "--symbol", second)
+    by_symbol = {entry["symbol"]: entry for entry in record["plans"]}
+    entry = by_symbol[SYMBOL]
+    waiting = by_symbol[second]["real_plan"]
+    assert waiting["action"] == "WATCH" and waiting["cash_reserved"] == "0"
+    assert entry["real_plan"] == confirmed
+    assert entry["real_plan"]["dossier_version"] == attempt["draft_version"]
+    assert invoke("review", "register") == record
+    assert confirmed in invoke("plan", "--session", confirmed["session"])
+
+    manifest = research_tasks.freeze_manifest(tmp_path, SYMBOL, question="复核最新公开行情",
+        snapshot_id=confirmed["snapshot_id"], as_of=clock, basis="stock-close")
+    delayed = research_tasks.enqueue_task(tmp_path, manifest, control_book="real", followup_kind="question",
+                                          registration_id=record["registration_id"])
+
+    # A later plan is visible before the broker fill. Never silently assign it that fill.
+    clock = "2026-11-27T18:00:00+08:00"
+    revision, = invoke("plan", "--symbol", SYMBOL)["plans"]
+    assert revision["plan_id"] != confirmed["plan_id"]
+    clock = NEXT_CLOSE
+    fill = {"effective_at": NEXT_OPEN, "event_id": "flow-fill", "side": "BUY",
+            "quantity": confirmed["quantity"], "price": "10.90"}
+    with pytest.raises(ValueError, match="plan_id"):
+        cli(tmp_path, "review", "outcome", record["registration_id"], SYMBOL, "filled", payload=fill)
+    cli(tmp_path, "review", "outcome", record["registration_id"], SYMBOL, "filled",
+        "--plan-id", confirmed["plan_id"], payload=fill)
+    result = next(entry for entry in invoke("review", "show", record["registration_id"])["plans"]
+                  if entry["symbol"] == SYMBOL)
+    assert result["real_plan"] == confirmed
+    assert result["actual"]["status"] == "FILLED"
+    assert [fill["plan_id"] for fill in result["actual"]["fills"]] == [confirmed["plan_id"]]
+    clock = "2026-11-30T17:00:00+08:00"
+    receipt = research_tasks.execute_attempt(tmp_path, delayed["attempt_id"], executor=synthetic_research)
+    invoke("research", "publish", SYMBOL, receipt["draft_version"], "--reviewer", "演练研究者")
+    updated = next(e for e in invoke("review", "show", record["registration_id"])["plans"] if e["symbol"] == SYMBOL)
+    assert updated["research_results"] == [{"task_id": delayed["task_id"], "draft_version": receipt["draft_version"]}]
+    assert updated["actual"]["fills"] == result["actual"]["fills"]
+    assert updated["real_plan"] == confirmed

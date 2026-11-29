@@ -29,6 +29,8 @@ roll market import config/research/600362.SH/2026q3-cashflow-observation.json
 
 用 `roll market freeze` 指定证券、区间、序列和用途，输出快照标识。以 `roll research export 600362.SH --snapshot ID` 获取冻结的多周期指标与覆盖。三种用途分别支持严格历史时点、显式假设下的历史重建，以及包含实际取得时间约束的日常运行。已冻结输出可离线读取。
 
+从单只股票开始可用 `roll research task run 600362.SH`。默认以当前时点冻结本地公开行情，从最近的个股收盘记录开始初研。研究助手配置决定实际执行方式，离线演练可指定 `--executor offline`。行情不足时任务返回证据缺口。草稿经人工发布后才进入盘后裁决。
+
 用 `roll research draft` 导入 Markdown 草稿，核对后用 `roll research publish` 显式发布。样例、字段和发布命令见[研究档案](config/research/README.md)。公开行情及证据导出与账户录入相互独立。
 
 ## 市场观察
@@ -70,9 +72,13 @@ roll market etf disclosures import backend/tests/fixtures/etf_disclosures_510300
 
 `roll plan` 根据当前已取得的行情、已发布的研究、策略注册状态及账户预算，冻结下一交易日的唯一方案。用 `--preview` 先看候选及 P0–P4 理由，用 `--plan-id ID` 重读任意已发布版本。
 
+同日多个买入候选可用 `roll plan --compare --symbol 600362.SH --symbol 600150.SH` 独立试算。保留候选参数并将 `--compare` 换为 `--confirm 600150.SH`，即可按确认时的账户和规则发布选定计划并返回其余候选的新试算。重复 `--confirm` 可确认组合。仅比较时不会产生资金预留。结束本地计划使用 `roll commitments release --book-id <账本>`，标准输入提供 `plan_id`、`event_id` 和 `effective_at`；已报券商的余单继续按委托回报结算。
+
 `roll commitments show` 核对剩余预留和当前可分配现金。单日预留到目标交易日收盘自动释放。用 `roll commitments condition` 登记跨日条件，用 `roll commitments order` 登记券商未决、撤单或失效。成交金额以 `roll account fill` 录入的实际含费值为准。已从券商可用余额扣除的本笔冻结款填入 `broker_frozen`，并录入券商确认的可用余额。后续成交可用 `broker_order_id` 关联委托。
 
 ## 前向复盘
+
+交互选择完成后，使用 `roll review register --confirmed-only --symbol 600362.SH --symbol 600150.SH` 登记本次候选。真实前向登记会沿用当时有效的已确认买入版本；两股都没选时，其买入机会保持待确认，资金预留为零。影子账户按其自身规则运行。确认后又出现修订版本时，用 `roll review outcome <登记编号> <股票> filled --plan-id <下单依据的计划编号>` 随成交回报明确关联版本。
 
 盘后用 `roll review register` 在同一次登记中冻结正式方案和独立影子方案。可用 `--strategy-version VERSION --price-only` 指定已冻结的量价候选供影子账户运行。用 `roll review settle REGISTRATION_ID` 结算已到期的影子方案，随后用 `roll review show REGISTRATION_ID` 对照原计划、模拟结果及实际执行。
 

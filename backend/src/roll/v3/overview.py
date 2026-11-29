@@ -15,6 +15,7 @@ from roll.v3.research import ResearchDossiers
 from roll.v3.review import DecisionLedger
 from roll.v3.storage import database, ensure_schema, instant
 from roll.v3.strategy import StrategyRegistry
+from roll.v3.decision_controls import exit_targets
 from roll.v3.watchlist import display_name, list_watchlist
 
 
@@ -221,7 +222,7 @@ def _account_summary(account_snap, book_id, cutoff, watch_map, symbol_metrics):
             lots_view.append({
                 "symbol": lot.symbol,
                 "name": display_name(lot.symbol, watch_map.get(lot.symbol)),
-                "quantity": lot.quantity,
+                "quantity": lot.quantity, "tracking_status": "跟踪持仓" if lot.symbol in watch_map else "非跟踪持仓",
                 "acquired_on": lot.acquired_on,
                 "sellable_quantity": lot.sellable_quantity(cutoff.date()),
                 "cost": cost_val,
@@ -423,6 +424,10 @@ def build_overview(data_dir, *, book_id="real", as_of=None, include_watchlist=Tr
         )
     latest_trade_date = max((m["trade_date"] for m in metrics.values() if m["trade_date"]), default=None)
     account_summary, holdings = _account_summary(account, book_id, cutoff, watch_map, metrics)
+    if account:
+        summary = PlanLedger(data_dir).commitment_summary(book_id, as_of=cutoff)
+        account_summary.update({field: summary[field] for field in (
+            "cash_available_to_allocate", "remaining_commitment", "broker_frozen_offset")})
     watchlist_rows = []
     if include_watchlist:
         positions = _position_data(ordered_symbols, account_summary, holdings, metrics, unavailable=0.0)
@@ -468,6 +473,13 @@ def build_overview(data_dir, *, book_id="real", as_of=None, include_watchlist=Tr
             "label": "登记今日盘后计划" if account_summary["initialized"] else "待初始化账户",
         })
 
+    targets = exit_targets(data_dir, book_id, cutoff)
+    carried = {target["symbol"] for target in targets if target["status"] == "pending"}
+    held = {lot.symbol for lot in account.lots} if account else set()
+    latest_plans = {p["symbol"]: p for p in PlanLedger(data_dir).active(book_id, release_cutoff=cutoff)
+                    if p["symbol"] in held - carried and p["published_at"] <= cutoff_iso}
+    invalidated = [{"symbol": p["symbol"], "plan_id": p["plan_id"], "choices": p["comparison"]["holding_exits"]}
+                   for p in latest_plans.values() if p.get("comparison", {}).get("holding_exits")]
     return {
         "trade_date": latest_trade_date,
         "as_of": cutoff_iso,
@@ -481,6 +493,8 @@ def build_overview(data_dir, *, book_id="real", as_of=None, include_watchlist=Tr
         "account_summary": account_summary,
         "watchlist": watchlist_rows,
         "review_todos": todos[:4],
+        "risk_exits": [t for t in targets if t["status"] == "pending"],
+        "invalidated_holdings": invalidated,
     }
 
 

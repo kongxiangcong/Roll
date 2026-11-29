@@ -12,16 +12,22 @@ from roll.market.calendar import is_session
 from roll.market.rules import next_trading_day
 from roll.v3.account import AccountLedger
 from roll.v3.commitments import SCHEMA as COMMITMENT_SCHEMA, money, project_reservation
+from roll.v3.decision_controls import carry_exit, conditions, exit_targets
 from roll.v3.decision import DecisionData, DecisionRules, SecurityInput, decide, uncommitted_cash
 from roll.v3.industry_sources import STOCK
-from roll.v3.market import LIVE_RUN, freeze_snapshot, get_snapshot, read_research_features, read_snapshot, utc_timestamp
-from roll.v3.market_research import DEFAULT_BENCHMARK
+from roll.v3.market import LIVE_RUN, get_snapshot, read_research_features, read_snapshot, utc_timestamp
+from roll.v3.market_research import DEFAULT_BENCHMARK, freeze_symbol_market, industry_at
 from roll.v3.research import ResearchDossiers
 from roll.v3.storage import database, ensure_schema, instant, json_text, session_time, sessions
+from roll.v3.watchlist import tracking_states
 from roll.v3.strategy import StrategyRegistry, signal_at
 
 
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS comparison_session (
+    book_id TEXT NOT NULL, session TEXT NOT NULL, context TEXT NOT NULL,
+    PRIMARY KEY(book_id,session)
+);
 CREATE TABLE IF NOT EXISTS plan_revision (
     plan_id TEXT PRIMARY KEY,
     book_id TEXT NOT NULL,
@@ -66,14 +72,18 @@ class PlanLedger:
             row = db.execute("SELECT payload FROM plan_revision WHERE plan_id = ?", (plan_id,)).fetchone()
         return json.loads(row["payload"]) if row else None
 
-    def active(self, book_id, session=None):
+    def active(self, book_id, session=None, *, release_cutoff=None):
         """Read the current revisions, scoped to a trading session when specified."""
+        now = utc_timestamp(release_cutoff)
         with database(self.data_dir, db=self.db) as db:
             ensure_schema(db, _SCHEMA)
             rows = db.execute(
                 """SELECT r.payload FROM active_plan a JOIN plan_revision r ON a.plan_id = r.plan_id
-                   WHERE a.book_id = ? AND (? IS NULL OR a.session = ?) ORDER BY a.session, a.symbol""",
-                (book_id, session, session),
+                   WHERE a.book_id = ? AND (? IS NULL OR a.session = ?)
+                   AND NOT EXISTS (SELECT 1 FROM commitment_event e WHERE e.plan_id = a.plan_id
+                                   AND e.kind = 'release' AND e.effective_at <= ? AND e.known_at <= ?)
+                   ORDER BY a.session, a.symbol""",
+                (book_id, session, session, now, now),
             ).fetchall()
         return [json.loads(row["payload"]) for row in rows]
 
@@ -108,11 +118,13 @@ class PlanLedger:
                        WHERE book_id = ? AND as_of <= ? AND published_at <= ?
                    )
                    SELECT v.plan_id, v.symbol, v.session, v.latest, json_extract(v.payload, '$.action') AS side,
+                          (json_extract(v.payload,'$.action')='SELL' OR
+                           COALESCE(json_extract(v.payload,'$.confirmation_status'),'')='CONFIRMED') AS locally_authorized,
                           COALESCE(r.max_amount, '0') AS max_amount,
                           COALESCE(r.order_quantity, json_extract(v.payload, '$.quantity')) AS order_quantity,
                           COALESCE(r.expires_at, v.valid_until) AS expires_at
                    FROM visible_plans v LEFT JOIN plan_reservation r ON v.plan_id = r.plan_id
-                   WHERE side IN ('BUY', 'SELL') AND (v.plan_id = ? OR (
+                   WHERE side IN ('BUY', 'SELL') AND COALESCE(json_extract(v.payload,'$.confirmation_status'),'') <> 'PREVIEW' AND (v.plan_id = ? OR (
                        v.latest = 1 AND COALESCE(r.expires_at, v.valid_until) > ?
                    ) OR EXISTS (
                        SELECT 1 FROM commitment_event c
@@ -166,6 +178,11 @@ class PlanLedger:
             {"expires_at": expires_at, "description": description},
         )
 
+    def release_plan(self, book_id, *, plan_id, event_id, effective_at, known_at=None):
+        """End local execution authority while keeping broker commitments outstanding."""
+        return self._record_commitment(book_id, plan_id, event_id, "release", plan_id, "released",
+                                       utc_timestamp(effective_at), known_at, {})
+
     def record_order(self, book_id, *, plan_id, order_id, event_id, status, effective_at,
                      known_at=None, max_amount=None, order_quantity=None, broker_frozen=None,
                      broker_available_cash=None):
@@ -192,6 +209,9 @@ class PlanLedger:
                               (book_id, plan_id)).fetchone()
             if plan is None or json.loads(plan["payload"])["action"] not in {"BUY", "SELL"}:
                 raise ValueError(f"找不到账本 {book_id} 可登记承诺的交易计划 {plan_id}")
+            basis = json.loads(plan["payload"])
+            if basis["action"] == "BUY" and basis.get("confirmation_status") == "PREVIEW":
+                raise ValueError("请先确认买入候选，再登记该确认版本的委托")
             state = (plan_id, kind, reference, status, effective_at, encoded)
             previous = db.execute(
                 """SELECT plan_id, kind, reference_id, status, effective_at, payload FROM commitment_event
@@ -218,6 +238,9 @@ class PlanLedger:
                     broker_available_after=payload["broker_available_cash"], plan_id=plan_id,
                     reason=f"券商委托 {reference} 回报的可用现金", source="broker",
                 )
+            if kind in {"release", "order"}:
+                recalculate_candidates(self.data_dir, db, book_id, effective_at, known_at,
+                                       f"{'撤销确认' if kind == 'release' else '委托回报'} {event_id}")
         return event_id
 
     def publish(self, plans, *, published_at=None):
@@ -234,6 +257,8 @@ class PlanLedger:
             return [self._publish(db, plan, published_at) for plan in plans]
 
     def _publish(self, db, plan, published_at):
+        if plan.action == "BUY" and plan.confirmation_status == "PENDING":
+            plan = replace(plan, confirmation_status="PREVIEW")
         payload = plan.as_dict()
         input_hash = sha256(json_text(payload).encode()).hexdigest()
         key = (plan.book_id, plan.symbol, plan.session)
@@ -242,7 +267,11 @@ class PlanLedger:
                WHERE a.book_id = ? AND a.symbol = ? AND a.session = ?""", key,
         ).fetchone()
         if current and current["input_hash"] == input_hash:
-            return json.loads(current["payload"])
+            released = db.execute("SELECT 1 FROM commitment_event WHERE plan_id=? AND kind='release'"
+                                  " AND effective_at<=? AND known_at<=?",
+                                  (current["plan_id"], published_at, published_at)).fetchone()
+            if not released:
+                return json.loads(current["payload"])
         if current and (current["as_of"] > plan.as_of or current["published_at"] > published_at):
             raise ValueError(f"{plan.symbol} 已有更新的计划裁决，请使用预览读取历史输入")
 
@@ -253,6 +282,10 @@ class PlanLedger:
             **payload, "plan_id": plan_id, "revision": revision, "replaces_plan_id": replaces,
             "published_at": published_at,
         }
+        previous = json.loads(current["payload"]) if current else {}
+        stored["changes"] = {k: {"previous": previous.get(k), "current": stored.get(k)}
+                             for k in ("action", "quantity", "cash_reserved", "dossier_version", "account_snapshot_id",
+                                       "confirmation_status") if previous.get(k) != stored.get(k)}
         db.execute(
             """INSERT INTO plan_revision (plan_id, book_id, symbol, session, revision, as_of, published_at,
                                          valid_until, replaces_plan_id, input_hash, payload)
@@ -265,12 +298,13 @@ class PlanLedger:
                ON CONFLICT (book_id, symbol, session) DO UPDATE SET plan_id = excluded.plan_id""",
             (*key, plan_id),
         )
-        if plan.action in {"BUY", "SELL"}:
+        if plan.action in {"BUY", "SELL"} and plan.confirmation_status != "PREVIEW":
             db.execute(
                 """INSERT INTO plan_reservation (plan_id, max_amount, order_quantity, expires_at)
                    VALUES (?, ?, ?, ?)""",
                 (plan_id, str(plan.cash_reserved), plan.quantity, plan.valid_until),
             )
+        carry_exit(db, self.data_dir, stored)
         return stored
 
 
@@ -284,43 +318,6 @@ def _nonnegative(value):
     if not amount.is_finite() or amount < 0:
         raise ValueError("委托金额、冻结金额及可用现金须为非负金额")
     return money(amount)
-
-
-def _scope(symbols, benchmark, start, day):
-    return [
-        dict(series=series, symbol=symbol, start=first, end=day)
-        for symbol in symbols
-        for series, first in (("daily_bar", start), ("adjustment_factor", start),
-                              ("industry_membership", "1900-01-01"))
-    ] + [dict(series="daily_bar", symbol=benchmark, start=start, end=day)]
-
-
-def _industry(data_dir, snapshot_id, symbol, day, cutoff, db):
-    rows = read_snapshot(data_dir, snapshot_id, symbol=symbol, series="industry_membership", end=day,
-                         cutoff=cutoff, db=db)["observations"]
-    covering = []
-    for row in rows:
-        membership = row["payload"]
-        start, end = membership.get("effective_start"), membership.get("effective_end")
-        if start and end and start <= day <= end and membership.get("index_symbol"):
-            covering.append(membership["index_symbol"])
-    indices = set(covering)
-    return next(iter(indices)) if len(indices) == 1 else None
-
-
-def _freeze_market(data_dir, symbols, start, day, cutoff, db, *, market_mode, market_as_of, dossiers):
-    scope = _scope(symbols, DEFAULT_BENCHMARK, start, day)
-    scope.extend(
-        dict(series="research_feature", symbol=symbol, start="1900-01-01", end=day)
-        for symbol, dossier in dossiers.items() if dossier and dossier.get("invalidation_triggers")
-    )
-    initial = freeze_snapshot(data_dir, as_of=market_as_of, use_mode=market_mode, scope=scope, db=db)
-    industries = {_industry(data_dir, initial["snapshot_id"], symbol, day, cutoff, db) for symbol in symbols}
-    if industries - {None}:
-        scope.extend(dict(series="daily_bar", symbol=code, start=start, end=day)
-                     for code in sorted(industries - {None}))
-        return freeze_snapshot(data_dir, as_of=market_as_of, use_mode=market_mode, scope=scope, db=db)
-    return initial
 
 
 def _observed_price(value):
@@ -346,15 +343,15 @@ def _daily_status(rows, dates):
     return "range"
 
 
-def _load_inputs(data_dir, snapshot, symbols, registry, day, session, cutoff, rules, db):
+def _load_inputs(data_dir, snapshot, symbols, registry, day, session, cutoff, rules, db, *, market_cutoff):
     snapshot_id = snapshot["snapshot_id"]
     begin = max(date.fromisoformat(day) - timedelta(days=40), date(2013, 1, 1)).isoformat()
     regime_dates = list(sessions(begin, day))[-21:]
-    industries = {symbol: _industry(data_dir, snapshot_id, symbol, day, cutoff, db) for symbol in symbols}
+    industries = {symbol: industry_at(data_dir, snapshot_id, symbol, day, market_cutoff, db) for symbol in symbols}
     scope = set(symbols) | ({DEFAULT_BENCHMARK} | set(industries.values())) - {None}
     observations = {
         symbol: read_snapshot(data_dir, snapshot_id, symbol=symbol, start=begin, end=day,
-                              cutoff=cutoff, db=db)
+                              cutoff=market_cutoff, db=db)
         for symbol in scope
     }
     states = {symbol: _daily_status(out["observations"], regime_dates) for symbol, out in observations.items()}
@@ -362,14 +359,28 @@ def _load_inputs(data_dir, snapshot, symbols, registry, day, session, cutoff, ru
     for symbol in symbols:
         out = observations[symbol]
         rows = out["observations"]
-        bar = next((row["payload"] for row in rows if row["trade_date"] == day), {})
+        if not any(_observed_price(row["payload"].get("close")) for row in rows):
+            rows = read_snapshot(data_dir, snapshot_id, symbol=symbol, end=day,
+                                 cutoff=market_cutoff, db=db)["observations"]
+        latest = next((row for row in reversed(rows) if row["trade_date"] == day or
+                       _observed_price(row["payload"].get("close")) is not None), None)
+        data_date = latest["trade_date"] if latest else None
+        bar = latest["payload"] if latest else {}
+        window = regime_dates
+        if data_date and data_date != day:
+            start = max(date(2013, 1, 1), date.fromisoformat(data_date) - timedelta(days=45))
+            window = list(sessions(start.isoformat(), data_date))[-21:]
+        traded_closes = {r["trade_date"]: _observed_price(r["payload"].get("close")) for r in rows
+                         if r["payload"].get("trading_status") == "trading"}
+        changes = [abs(traded_closes[b] / traded_closes[a] - 1) for a, b in zip(window, window[1:])
+                   if traded_closes.get(a) and traded_closes.get(b)]
         close = _observed_price(bar.get("close"))
         # Use the last visible mark when today's quote is unavailable, retaining unknown tradeability.
         mark = close or next((_observed_price(row["payload"].get("close")) for row in reversed(rows)
                               if _observed_price(row["payload"].get("close")) is not None), None)
         industry = industries[symbol]
         signals = {
-            version: signal_at(data_dir, version, snapshot_id, symbol=symbol, as_of=cutoff, db=db)
+            version: signal_at(data_dir, version, snapshot_id, symbol=symbol, as_of=cutoff, db=db, trade_date=data_date, market_cutoff=market_cutoff)
             for entry in registry[symbol] if (version := entry["strategy"]["version"]) and (
                 entry["production_eligible"] or (
                     rules.simulated and version in rules.strategy_versions and entry["simulation_eligible"]
@@ -381,8 +392,14 @@ def _load_inputs(data_dir, snapshot, symbols, registry, day, session, cutoff, ru
         trading_status = bar.get("trading_status", "unknown")
         if trading_status == "trading" and close is None:
             trading_status = "unknown"
-        research_facts = read_research_features(data_dir, snapshot_id, symbol=symbol, cutoff=cutoff, db=db)
-        market_features = dict(close=close, market_state=market_state, industry_state=industry_state,
+        research_facts = read_research_features(data_dir, snapshot_id, symbol=symbol, cutoff=market_cutoff, db=db)
+        quote_cutoff = min(snapshot["as_of"], utc_timestamp(market_cutoff))
+        if data_date and data_date < day:
+            quote_cutoff = latest["selected_available_at"]
+        market_features = dict(data_date=data_date, market_as_of=quote_cutoff,
+                               market_gap=None if data_date == day else f"{day} 缺当日收盘，最近数据 {data_date or '未知'}",
+                               daily_variation=sum(changes) / len(changes) if changes else None,
+                               daily_variation_sessions=len(changes), close=close, market_state=market_state, industry_state=industry_state,
                                stock_state=stock_state, suspended=trading_status == "suspended",
                                trading_status_unknown=trading_status == "unknown", close_unavailable=close is None,
                                volume=bar.get("volume"), amount=bar.get("amount"),
@@ -403,24 +420,60 @@ def _load_inputs(data_dir, snapshot, symbols, registry, day, session, cutoff, ru
     return DecisionData(cutoff, session, snapshot_id, securities, states[DEFAULT_BENCHMARK])
 
 
+def _historical_samples(db, registry):
+    """Read only metrics from the independent report referenced by this visible registry version."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='experiment_run'").fetchone():
+        return
+    for entries in registry.values():
+        for entry in entries:
+            run = entry["acceptance"]["independent_run"] or {}
+            if not run.get("evidence_ref"):
+                continue
+            row = db.execute("""SELECT json_extract(report,'$.windows.acceptance') FROM experiment_run
+                                WHERE run_id=? AND report_id=?""", (run["run_id"], run["evidence_ref"])).fetchone()
+            if row and row[0]:
+                window = json.loads(row[0])
+                trend = window["paths"]["trend"]
+                entry["historical_sample"] = {k: trend.get(k) for k in (
+                    "fills", "completed_round_trips", "wins", "losses", "win_rate", "profit_loss_ratio")}
+                entry["historical_sample"].update(start=window["start"], end=window["end"],
+                                                  evaluable_sessions=window["evaluable_sessions"])
+
+
 def generate_plans(data_dir, *, book_id="real", as_of=None, symbols=(), snapshot_id=None, simulated=False,
                    strategy_versions=(), publish=True, db=None, allow_price_only=False, published_at=None,
-                   rules=None, market_mode=LIVE_RUN, market_as_of=None):
+                   rules=None, market_mode=LIVE_RUN, market_as_of=None, compare=False, confirm_symbols=(),
+                   register_forward=False, confirmed_only=False, account_known_at=None, effective_at=None,
+                   trigger_reason="计划生成", trigger_effective_at=None, recheck=False, preserve_confirmations=False):
     """Freeze and publish the next-session account plan; a caller can join it to an outer transaction."""
-    cutoff = instant(as_of)
-    day = cutoff.date()
-    if not is_session(day) or cutoff < session_time(day, 15):
-        raise ValueError("计划须在交易日收盘后生成，请指定对应的盘后裁决时间")
-    session = next_trading_day(day).isoformat()
+    chosen = {symbol.upper() for symbol in confirm_symbols}
+    interactive = compare or bool(chosen)
+    if interactive and publish:
+        raise ValueError("独立试算与整批发布不能同时执行")
     inputs = rules or DecisionRules(simulated, tuple(strategy_versions), allow_price_only=allow_price_only)
-    if not inputs.simulated and market_mode != LIVE_RUN:
-        raise ValueError("真实账户计划须使用保留实际取得时间的 LIVE_RUN 数据快照")
+    if chosen and (as_of or account_known_at or effective_at) and not inputs.simulated:
+        raise ValueError("真实账户确认使用当前账户获知时点")
     with database(data_dir, write=True, db=db) as connection:
+        cutoff = instant(account_known_at or as_of)
+        day = cutoff.date()
+        session = (day if is_session(day) and cutoff < session_time(day, 15) else next_trading_day(day)).isoformat()
+        if not inputs.simulated and market_mode != LIVE_RUN:
+            raise ValueError("真实账户计划须使用保留实际取得时间的 LIVE_RUN 数据快照")
         accounts = AccountLedger(data_dir, db=connection)
-        if publish:
+        if publish or chosen or compare or recheck:
             accounts.require_role(book_id, simulated=inputs.simulated)
-        account = accounts.snapshot(book_id, as_of=cutoff)
+        account = accounts.snapshot(book_id, as_of=effective_at or cutoff, known_at=cutoff)
+        ledger = PlanLedger(data_dir, db=connection)
+        confirmations = []
+        if register_forward or preserve_confirmations:
+            confirmations = [p for p in ledger.revisions(book_id, session, as_of=cutoff)
+                             if p.get("confirmation_status") == "CONFIRMED"]
+        pinned = {}
+        if confirmations:
+            pinned = {p["symbol"]: p for p in ledger.active(book_id, session, release_cutoff=cutoff)
+                      if p.get("confirmation_status") == "CONFIRMED" and p["published_at"] <= utc_timestamp(cutoff)}
         selected = sorted({symbol.upper() for symbol in symbols or (STOCK,)}
+                          | {p["symbol"] for p in confirmations}
                           | {lot.symbol for lot in account.lots}
                           | {receivable.symbol for receivable in account.receivables})
         if any(not re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)", symbol) for symbol in selected):
@@ -430,6 +483,7 @@ def generate_plans(data_dir, *, book_id="real", as_of=None, symbols=(), snapshot
         dossiers = {symbol: research.effective_version(symbol, cutoff, db=connection) for symbol in selected}
         registry = {symbol: strategies.for_symbol(symbol, cutoff, include_ineligible=True, db=connection)
                     for symbol in selected}
+        _historical_samples(connection, registry)
         if snapshot_id:
             snapshot = get_snapshot(data_dir, snapshot_id, db=connection)
             if not inputs.simulated and snapshot["use_mode"] != LIVE_RUN:
@@ -438,17 +492,138 @@ def generate_plans(data_dir, *, book_id="real", as_of=None, symbols=(), snapshot
             slowest = max((entry["strategy"]["parameters"]["slow"] for entries in registry.values()
                            for entry in entries), default=60)
             start = max(day - timedelta(days=max(120, slowest * 3)), date(2013, 1, 1)).isoformat()
-            snapshot = _freeze_market(
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE name='observation'").fetchone():
+                for symbol in selected:
+                    latest = connection.execute("""SELECT MAX(trade_date) FROM observation WHERE series='daily_bar'
+                        AND symbol=? AND trade_date<=? AND received_at<=?""",
+                        (symbol, day.isoformat(), utc_timestamp(market_as_of or cutoff))).fetchone()[0]
+                    if latest and latest < start:
+                        start = max("2013-01-01", (date.fromisoformat(latest) - timedelta(days=120)).isoformat())
+            snapshot = freeze_symbol_market(
                 data_dir, selected, start, day.isoformat(), cutoff, connection,
                 market_mode=market_mode, market_as_of=market_as_of or cutoff, dossiers=dossiers,
             )
-        data = _load_inputs(data_dir, snapshot, selected, registry, day.isoformat(), session, cutoff, inputs, connection)
-        ledger = PlanLedger(data_dir, db=connection)
-        reservations = ledger.reservations(book_id, as_of=cutoff, replacing_session=session, replacing_symbols=selected)
-        inputs = replace(inputs, reservations=(*reservations, *inputs.reservations))
-        plans = decide(data, account, account.risk_budget, dossiers, registry, inputs)
+        market_cutoff = min(cutoff, instant(market_as_of or snapshot["as_of"]))
+        data = _load_inputs(data_dir, snapshot, selected, registry, day.isoformat(), session, cutoff, inputs,
+                            connection, market_cutoff=market_cutoff)
+        exits = exit_targets(data_dir, book_id, cutoff, connection)
+        targets = {t["symbol"]: t for t in exits if t["status"] == "pending"}
+        cancelled = {t["symbol"]: t["basis"].get("version") for t in exits if t["status"] == "cancelled"}
+        tracking = tracking_states(connection)
+        held = {lot.symbol for lot in account.lots}
+        watched = {STOCK}
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE name='watchlist_item'").fetchone():
+            watched = {row[0] for row in connection.execute("SELECT symbol FROM watchlist_item")}
+        for symbol, security in data.securities.items():
+            mode = tracking.get(symbol, {}).get("mode")
+            if symbol in held and symbol not in watched:
+                mode = "removed"
+            security.features["requires_tracking"] = mode == "observe"
+            security.features["tracking_stopped"] = mode == "removed" or mode == "observe" and not compare
+            if mode == "removed" or mode == "observe" and not compare:
+                registry[symbol] = []
+            if mode == "plan":
+                registry[symbol] = [e for e in registry[symbol] if e["strategy"]["version"] ==
+                                    tracking[symbol]["strategy_version"]]
+            security.features.update(cancelled_exit_version=cancelled.get(symbol), followups=conditions(data_dir, book_id, symbol, cutoff, connection),
+                                     remaining_exit=targets.get(symbol, {}).get("remaining_quantity", 0))
+        if interactive or preserve_confirmations:
+            reservations = ledger.reservations(book_id, as_of=account.effective_at, known_at=account.known_at)
+        else:
+            reservations = ledger.reservations(book_id, as_of=account.effective_at, known_at=account.known_at,
+                                               replacing_session=session, replacing_symbols=set(selected) - pinned.keys())
+        extra_reservations = inputs.reservations
+        inputs = replace(inputs, reservations=(*reservations, *extra_reservations))
+        plans = decide(data, account, account.risk_budget, dossiers, registry, inputs, allocate_shared=not (interactive or recheck),
+                       require_buy_confirmation=confirmed_only or (bool(confirmations) and not recheck))
+        for plan in plans:
+            if plan.action == "RISK_EXIT_PENDING" or plan.reasons["P4"][0] in {"RISK_EXIT", "PARTIAL_RISK_EXIT"}:
+                pinned.pop(plan.symbol, None)
+        plans = tuple(replace(p, trigger_reason=trigger_reason, trigger_effective_at=trigger_effective_at) for p in plans)
+        confirmed = []
+        if chosen:
+            active = ledger.active(book_id, session, release_cutoff=cutoff)
+            if any(p["symbol"] in chosen and p["action"] == "BUY" and p.get("confirmation_status") == "CONFIRMED"
+                   for p in active):
+                raise ValueError("该时段已有已确认的买入计划")
+            proposed = {plan.symbol: plan for plan in plans if plan.symbol in chosen and plan.action == "BUY"}
+            if proposed.keys() != chosen:
+                raise ValueError("所选标的未全部满足买入或加仓条件")
+            # Keep all holdings in the valuation. Only the selected signals compete for allocation.
+            selected_registry = {symbol: registry[symbol] for symbol in chosen}
+            combined = decide(data, account, account.risk_budget, dossiers, selected_registry, inputs)
+            selected_plans = [plan for plan in combined if plan.symbol in chosen]
+            if any(plan.quantity != proposed[plan.symbol].quantity or plan.action != "BUY" for plan in selected_plans):
+                raise ValueError("组合超出共享资金或仓位上限，请重新选择")
+            confirmed = ledger.publish([replace(plan, confirmation_status="CONFIRMED", trigger_reason="用户确认") for plan in selected_plans],
+                                       published_at=cutoff)
+            inputs = replace(inputs, reservations=(*ledger.reservations(book_id, as_of=cutoff), *extra_reservations))
+            plans = tuple(plan for plan in decide(data, account, account.risk_budget, dossiers, registry,
+                                                   inputs, allocate_shared=False) if plan.symbol not in chosen)
+        if interactive or recheck or (publish and not inputs.simulated and not book_id.startswith("review:")):
+            ensure_schema(connection, _SCHEMA)
+            previous = connection.execute("SELECT context FROM comparison_session WHERE book_id=? AND session=?",
+                                          (book_id, session)).fetchone()
+            scope = set(json.loads(previous[0])["symbols"]) if previous else set()
+            context = dict(symbols=sorted(scope.union(selected)), simulated=inputs.simulated, strategy_versions=inputs.strategy_versions,
+                           allow_price_only=inputs.allow_price_only)
+            connection.execute("INSERT OR REPLACE INTO comparison_session VALUES (?,?,?)",
+                               (book_id, session, json_text(context)))
+        if chosen or recheck:
+            already_confirmed = {p["symbol"] for p in ledger.active(book_id, session, release_cutoff=cutoff)
+                                 if p.get("confirmation_status") == "CONFIRMED"}
+            revision_scope = {s.upper() for s in symbols} or set(selected)
+            pending = [replace(p, confirmation_status="PREVIEW" if p.action == "BUY" else "PENDING",
+                               trigger_reason=trigger_reason if recheck else "确认后重算")
+                       for p in plans if p.symbol not in already_confirmed or p.action in {"SELL", "RISK_EXIT_PENDING"} or
+                       (recheck and not preserve_confirmations and p.symbol in revision_scope)]
+            result_plans = ledger.publish(pending, published_at=cutoff)
+        elif publish:
+            stored = ledger.publish([plan for plan in plans if plan.symbol not in pinned],
+                                    published_at=published_at)
+            by_symbol = {p["symbol"]: p for p in stored} | pinned
+            result_plans = [by_symbol[p.symbol] for p in plans]
+        else:
+            result_plans = [(replace(p, confirmation_status="PREVIEW") if p.action == "BUY" else p).as_dict()
+                            for p in plans]
+        active = {p["symbol"]: p for p in ledger.active(book_id, session, release_cutoff=cutoff)
+                  if p["published_at"] <= utc_timestamp(cutoff) and p["valid_until"] > utc_timestamp(cutoff)}
+        if compare:
+            for p in result_plans:
+                if active.get(p["symbol"], {}).get("confirmation_status") == "CONFIRMED":
+                    p["comparison"]["confirmable"] = False
+                    p["comparison"]["blocking_reasons"].append("该时段已有已确认的买入计划")
+        feasible = [p for p in result_plans if p["comparison"]["confirmable"]]
+        remaining_ids = {details["plan_id"] for details, balance in
+                         ledger._reservation_balances(book_id, cutoff, cutoff) if balance.quantity}
+        tradeoff = None
+        if len(feasible) > 1:
+            tradeoff = "；".join(f"{p['symbol']} 拟买 {p['quantity']} 股，占用 {p['cash_reserved']} 元" for p in feasible)
+            available = Decimal(feasible[0]["comparison"]["account"]["initial_cash"])
+            total = sum(Decimal(p["cash_reserved"]) for p in feasible)
+            tradeoff += (f"；同时确认比可分配现金多 {money(total - available)} 元，须择一或缩减组合。" if total > available
+                         else f"；合计占用 {money(total)} 元，现金余量 {money(available - total)} 元，组合仍须复核仓位上限。")
         return {
-            "book_id": book_id, "as_of": data.as_of, "session": session, "snapshot_id": data.snapshot_id,
+            "tradeoff": tradeoff, "book_id": book_id, "as_of": utc_timestamp(data.as_of), "session": session, "snapshot_id": data.snapshot_id,
             "account_snapshot_id": account.snapshot_id,
-            "plans": ledger.publish(plans, published_at=published_at) if publish else [plan.as_dict() for plan in plans],
+            "current_executable_versions": {symbol: p["plan_id"] for symbol, p in active.items()
+                                            if p["plan_id"] in remaining_ids and (p["action"] == "SELL" or
+                                            p["action"] == "BUY" and p.get("confirmation_status") == "CONFIRMED")},
+            **({"confirmed": confirmed} if chosen else {}),
+            "plans": result_plans,
         }
+
+
+def recalculate_candidates(data_dir, db, book_id, effective_at, known_at, reason):
+    """Revalue the live comparison set in the transaction that recorded the account fact."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='comparison_session'").fetchone():
+        return
+    clock = instant(known_at)
+    day = clock.date()
+    session = (day if is_session(day) and clock < session_time(day, 15) else next_trading_day(day)).isoformat()
+    row = db.execute("""SELECT context FROM comparison_session WHERE book_id=? AND session<=?
+                        ORDER BY session DESC LIMIT 1""", (book_id, session)).fetchone()
+    if row:
+        generate_plans(data_dir, db=db, book_id=book_id, account_known_at=clock, effective_at=clock,
+                       trigger_reason=reason, trigger_effective_at=effective_at, publish=False, recheck=True,
+                       preserve_confirmations=True, **json.loads(row[0]))
