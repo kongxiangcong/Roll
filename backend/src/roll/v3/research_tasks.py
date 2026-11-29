@@ -589,6 +589,10 @@ def public_review_followup(data_dir, followup_id):
 
     followup = DecisionLedger(data_dir).research_followup(followup_id)
     symbol = followup["symbol"].upper()
+    if "request_id" in followup:
+        public = {"question": followup["question"], "materials": followup["materials"]}
+        link = {k: followup[k] for k in ("followup_id", "registration_id", "plan_id")}
+        return symbol, followup["recorded_at"], public, link
     public_trigger = _public_trigger(followup.get("trigger") or {})
     hypothesis = (followup.get("hypothesis") or public_trigger.get("hypothesis")
                   or public_trigger.get("condition") or followup["trigger_id"])
@@ -616,6 +620,8 @@ def public_review_followup(data_dir, followup_id):
 def build_followup_manifest(data_dir, followup_id, *, snapshot_id=None, as_of=None, materials=(), basis=None):
     """Export ONLY allowlisted public trigger & evidence fields from a review followup; keep private ledger IDs local."""
     symbol, recorded_at, public, link = public_review_followup(data_dir, followup_id)
+    if "trigger_id" not in public:
+        raise ValueError("公告跟进已关联场景研究，请从原事项查看或重试")
     cutoff = utc_timestamp(as_of or recorded_at)
     snap = snapshot_id or _default_snapshot_for_symbol(data_dir, symbol, cutoff)
     question = f'复核证伪条件「{public["trigger_id"]}」对投资假设「{public["hypothesis"]}」的影响'

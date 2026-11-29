@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from roll.v3.account import AccountLedger
+from roll.v3.announcement_web import announcement_router
 from roll.v3.development_archive import archive_development
 from roll.v3.development_experiment import PRESET_ID, development_preset
 from roll.v3.development_interpretation import is_development
@@ -89,6 +90,12 @@ class DecisionInput(PlanInput):
     confirm_symbols: list[str] = Field(default_factory=list)
     simulated: bool = False
     strategy_versions: list[str] = Field(default_factory=list)
+
+
+class CashReserveInput(BaseModel):
+    symbol: str
+    budget_id: str
+    cash_reserve: Decimal = Field(ge=0)
 
 
 class AccountEventInput(BaseModel):
@@ -286,6 +293,7 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
     app.state.market_sync_runner = sync_runner
     dossiers = ResearchDossiers(data_dir)
     decisions = DecisionLedger(data_dir)
+    app.include_router(announcement_router(decisions, service, acquisition_pool))
     plans = PlanLedger(data_dir)
     accounts = AccountLedger(data_dir)
     registry = StrategyRegistry(data_dir)
@@ -324,6 +332,10 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
     def withdraw_exit(book_id: str, plan_id: str):
         cancel_exit(data_dir, book_id, plan_id)
         return {"status": "cancelled"}
+
+    @app.post("/api/account/{book_id}/cash-reserve")
+    def adjust_cash_reserve(book_id: str, payload: CashReserveInput):
+        return plans.adjust_cash_reserve(book_id, now=clock(), **payload.model_dump())
 
     @app.post("/api/account/{book_id}/fills")
     def record_fill(book_id: str, payload: FillInput):

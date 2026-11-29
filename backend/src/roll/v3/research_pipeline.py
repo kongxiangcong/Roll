@@ -93,11 +93,31 @@ class ResearchService:
             from roll.v3.research_tasks import public_review_followup
 
             symbol, recorded_at, followup, _ = public_review_followup(self.data_dir, followup_id)
+            if "question" in followup:
+                question = followup["question"]
+                thread_kind = "canonical"
             if target_type != "stock" or symbol != target_id or instant(recorded_at) > instant(as_of):
                 raise ValueError("复盘线索与研究标的或截止时点不符")
         return self._run(target_type=target_type, target_id=target_id, as_of=as_of, scenario_id=scenario_id,
                          question=(question or "").strip() or None, purpose=purpose, refresh_range=refresh_range, thread_kind=thread_kind,
                          request_id=request_id, provider=self.provider, background=background, followup=followup, completion_clock=completion_clock)
+
+    def request_progress(self, db, request_id):
+        row = db.execute("""SELECT record FROM research_sync_log
+            WHERE json_extract(record,'$.request.request_id')=? ORDER BY rowid DESC LIMIT 1""",
+                         (request_id,)).fetchone()
+        if not row:
+            return dict(status="awaiting_handoff", attempts=[], result_id=None)
+        check = json.loads(row["record"])
+        attempts = [json.loads(row["receipt"]) for row in db.execute("""
+            SELECT receipt FROM research_attempt WHERE task_id=(
+                SELECT task_id FROM research_attempt WHERE attempt_id=?) ORDER BY rowid""",
+            (check["attempt_id"],))]
+        if attempts:
+            latest = attempts[-1]
+            return dict(status=latest["status"], attempts=attempts, result_id=latest.get("result_id"))
+        result = read_result(db, check["result_id"])
+        return dict(status=result["status"], attempts=[], result_id=result["result_id"])
 
     def sync(self, *, as_of=None, target_id="CN", purpose="LIVE_RUN", etf=None):
         from roll.v3.research_sync import prepare_sync
@@ -200,7 +220,9 @@ class ResearchService:
                        purpose=purpose, as_of=timestamp(as_of), requested_at=timestamp(self.clock()),
                        refresh_range=refresh_range, question=question)
         if target_type == "stock" and current_stock and thread_kind == "canonical" and followup is None:
-            followup = current_stock["public_input"].get("followup")
+            prior_followup = current_stock["public_input"].get("followup")
+            if prior_followup and "question" not in prior_followup:
+                followup = prior_followup
         if followup:
             request["followup"] = followup
         if purpose == "RECONSTRUCTED_RESEARCH":
@@ -246,7 +268,8 @@ class ResearchService:
         fingerprint = input_fingerprint(metrics, [r for r in rows if r["series"] not in unchanged],
                                         [g for g in gaps if g["series"] not in unchanged], response["materials"])
         if followup:
-            fingerprint = digest([fingerprint, followup])
+            fingerprint = digest([fingerprint, followup, request_id] if "question" in followup
+                                 else [fingerprint, followup])
         reuse_key = digest([target_id, scenario_id, fingerprint, *methods.values()])
         base = dict(target_type=target_type, target_id=target_id, scenario_id=scenario_id, purpose=purpose,
                     thread_kind=thread_kind, reuse_key=reuse_key, input_fingerprint=fingerprint, snapshot_id=snapshot["snapshot_id"],
@@ -262,7 +285,7 @@ class ResearchService:
             reuse_key = digest([target_id, scenario_id, fingerprint, *methods.values()])
             base.update(scenario_id=scenario_id, reuse_key=reuse_key, **methods)
             request["scenario_id"] = scenario_id
-        if parent and failures:
+        if parent and failures and not (followup and "question" in followup):
             check = {**base, "basis_date": previous["basis_date"], "check_id": identity("check"), "request": request,
                      "decision_reason": "fetch_failed", "gaps": failures, "attempt_id": None, "result_id": parent}
             with self.database(write=True) as db:

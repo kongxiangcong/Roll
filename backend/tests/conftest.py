@@ -12,6 +12,8 @@ def offline_host(monkeypatch):
     original_connect = socket.socket.connect
     original_connect_ex = socket.socket.connect_ex
 
+    attempts = []
+
     def require_local(host):
         if isinstance(host, bytes):
             host = host.decode("ascii")
@@ -22,6 +24,7 @@ def offline_host(monkeypatch):
         except ValueError:
             local = False
         if not local:
+            attempts.append(host)
             raise AssertionError(f"测试禁止出站网络访问：{host}")
 
     def lookup(host, *args, **kwargs):
@@ -38,3 +41,4 @@ def offline_host(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", lookup)
     monkeypatch.setattr(socket.socket, "connect", guard(original_connect))
     monkeypatch.setattr(socket.socket, "connect_ex", guard(original_connect_ex))
+    return attempts

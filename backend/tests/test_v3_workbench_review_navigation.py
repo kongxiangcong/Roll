@@ -21,7 +21,7 @@ def test_registered_and_current_plan_navigation():
     responses = {
         "/api/research/results": {"layers": {}, "followups": [], "followup_attempts": [], "history": []},
         "/api/overview": overview, "/api/reviews/record": registration, "/api/plans": [current],
-        "/api/reviews": [], "/api/watchlist": [], f"/api/strategies/{symbol}": [],
+        "/api/reviews": [], f"/api/announcements/{symbol}": [], "/api/watchlist": [], f"/api/strategies/{symbol}": [],
         f"/api/research/{symbol}/followups": [], "/api/market/sync/status": {},
         "/api/market/etf/sync/status": {"status": "idle"},
     }

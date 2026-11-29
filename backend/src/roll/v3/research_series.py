@@ -91,7 +91,8 @@ def ensure_series_ready(data_dir, dependencies, request, provider, *, completion
         append_observations(data_dir, native)
     if request["target_type"] == "stock":
         response = {**response, "materials": [*imported_documents(data_dir, request["target_id"]),
-                                              *response.get("materials", [])]}
+                                              *response.get("materials", []),
+                                              *request.get("followup", {}).get("materials", [])]}
         # Select memberships by purpose/cutoff before asking for each historical index.
         members = [r for r in response.get("observations", []) if r["series"] == "industry_membership"]
         append_observations(data_dir, _observation_records(members, request["target_id"], names))

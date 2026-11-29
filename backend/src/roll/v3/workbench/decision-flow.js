@@ -1,10 +1,12 @@
+import { announcementReceipts } from "./announcement-receipts.js";
+import { revisionCard } from "./plan-revision.js";
 import { el } from "./market-view.js";
 
 const labels = { question: "普通疑问", entry_condition: "入场硬条件", user_pause: "用户主动暂停" };
 const show = value => value == null ? "未知" : String(value);
 const ratio = value => value == null ? "未知" : (100 * Number(value)).toFixed(2) + "%";
 
-export function decisionFlow({ api, book, symbol, watchlist, notify, registrationId }) {
+export function decisionFlow({ api, book, symbol, watchlist, notify, registrationId, budgetAccount }) {
   const body = el("div", { class: "stack" });
   const status = el("div", { role: "status" });
   const input = el("input", { "aria-label": "比较标的", value: [...new Set([symbol, ...watchlist.map(s => s.symbol)])].join(" ") });
@@ -36,8 +38,8 @@ export function decisionFlow({ api, book, symbol, watchlist, notify, registratio
         el("p", {}, `预案条款 · 触发 ${show(t.trigger)} · ${show(t.entry_rule)}，参考价 ${show(t.reference_price)}，价格区间 ${show(t.price_range)}。有效至 ${t.valid_until}。退出 ${JSON.stringify(t.exit || plan.exit_conditions)}`),
         ...(c.holding_exits || []).map(item => el("span", {}, item)),
         !c.confirmable ? el("p", {}, c.blocking_reasons.join(" · ")) : null,
-        plan.changes?.action ? el("p", {}, `动作从 ${plan.changes.action.previous || "首版"} 变为 ${plan.action}，本版 ${plan.quantity} 股`) : null,
-        plan.plan_id ? el("p", {}, `修订 ${plan.revision} · ${plan.trigger_reason} · 行情截止 ${plan.market_as_of} · 账户获知 ${plan.account_known_at} · 替代 ${plan.replaces_plan_id || "首版"} · 当前版本 ${plan.plan_id}`) : null,
+        !plan.plan_id ? el("p", {}, "独立试算预览 · 买入候选确认后才占资") : null,
+        revisionCard(plan.revision_comparison || plan.active_revision_comparison),
         el("label", {}, el("input", { type: "checkbox", disabled: !c.confirmable, onchange: e => {
           if (e.target.checked) selected.add(plan.symbol); else selected.delete(plan.symbol);
           confirmGroup.disabled = selected.size === 0;
@@ -51,6 +53,31 @@ export function decisionFlow({ api, book, symbol, watchlist, notify, registratio
     if (result.plans.length > 1) body.append(confirmGroup);
     const versions = Object.entries(result.current_executable_versions || {}).map(([s, id]) => s + " " + id);
     status.textContent = [result.tradeoff, versions.length ? "当前可执行版本 " + versions.join("、") : null].filter(Boolean).join(" ");
+  }
+
+  if (budgetAccount) {
+    const budget = budgetAccount.risk_budget;
+    const heading = el("h2", { class: "card-title" }, "机会比较与复核");
+    if (!budget) return el("section", { class: "card stack" }, heading, "当前账本尚无生效风险预算");
+    const amount = el("input", { type: "number", min: 0, step: "0.01", required: true,
+      value: budget.cash_reserve, "aria-label": "现金预留（元）" });
+    const save = el("button", { type: "submit", class: "btn btn-primary" }, "保存预算并重算");
+    const form = el("form", { class: "actions", onsubmit: async event => {
+      event.preventDefault();
+      save.disabled = true;
+      try {
+        const updated = await post("/api/account/" + encodeURIComponent(book) + "/cash-reserve",
+          { symbol, budget_id: budget.budget_id, cash_reserve: amount.value });
+        budget.budget_id = updated.budget_id;
+        input.value = [...new Set([symbol, ...updated.decision.plans.map(plan => plan.symbol)])].join(" ");
+        draw(updated.decision);
+        notify("预算已生效");
+      } catch (err) { notify(err.message, true); }
+      finally { save.disabled = false; }
+    } }, el("label", {}, "现金预留（元）", amount), save);
+    return el("section", { class: "card stack" }, heading,
+      el("p", {}, book + " · " + symbol + " · 账户现金 ¥" + budgetAccount.cash), form,
+      button("独立试算", async () => draw(await post("/api/plans/compare", request()))), status, body);
   }
 
   const question = el("input", { placeholder: "公告线索或跟进问题" });
@@ -68,9 +95,10 @@ export function decisionFlow({ api, book, symbol, watchlist, notify, registratio
     if (![title, source, reference, locator, excerpt].some(field => field.value.trim())) return [];
     const ref = reference.value.trim();
     return [{ title: title.value, source: source.value, locator: locator.value,
-      [/^https?:/.test(ref) ? "url" : "document_id"]: ref, excerpt: excerpt.value,
-      received_at: new Date().toISOString() }];
+      [/^https?:/.test(ref) ? "url" : "document_id"]: ref, excerpt: excerpt.value }];
   }
+  const announcements = announcementReceipts(api, symbol, book, registrationId, button, notify);
+  announcements.refresh().catch(err => notify(err.message, true));
   const controls = el("div", { class: "stack" });
   async function loadConditions() {
     const items = await api("/api/conditions/" + symbol, { params: { book_id: book } });
@@ -82,6 +110,40 @@ export function decisionFlow({ api, book, symbol, watchlist, notify, registratio
         await loadConditions();
       }))));
   }
+  const submitAnnouncement = button("发起公告跟进", async () => {
+    if (!question.value.trim()) throw Error("请填写待核对的公告线索");
+    const data = { book_id: book, question: question.value,
+      followup_kind: kind.value, user_pause: pause.checked, registration_id: registrationId, materials: materials() };
+    const signature = JSON.stringify(data);
+    const storageKey = "announcement:" + JSON.stringify([book, symbol, registrationId]);
+    let pending = JSON.parse(sessionStorage.getItem(storageKey));
+    if (pending?.signature !== signature) {
+      pending = { signature, key: Array.from(crypto.getRandomValues(new Uint32Array(4)),
+        n => n.toString(16).padStart(8, "0")).join("") };
+      sessionStorage.setItem(storageKey, JSON.stringify(pending));
+    }
+    submitAnnouncement.disabled = true;
+    try {
+      const item = await post(announcements.path, { ...data, submission_key: pending.key });
+      draw(item.decision);
+      const exit = item.decision.plans.find(p => p.symbol === symbol && p.action === "SELL" && p.quantity > 0);
+      const exitId = item.decision.current_executable_versions[symbol];
+      if (exit && exitId) {
+        body.append(button("进入可执行卖出（" + exit.quantity + " 股）", async () => {
+          const plan = await api("/api/plans/" + encodeURIComponent(exitId));
+          const form = accountEntry(api, book, symbol, notify, plan);
+          form.open = true;
+          form.querySelector('[aria-label="实际股数"]').value = exit.quantity;
+          body.append(form);
+        }));
+      }
+      await Promise.all([loadConditions(), announcements.refresh()]);
+      sessionStorage.removeItem(storageKey);
+      if (question.value === data.question) question.value = "";
+    } finally {
+      submitAnnouncement.disabled = false;
+    }
+  });
   return el("section", { class: "card stack" },
     el("h2", { class: "card-title" }, "机会比较与复核"), input,
     el("div", { class: "actions" },
@@ -89,12 +151,7 @@ export function decisionFlow({ api, book, symbol, watchlist, notify, registratio
       button("研究发布后重核", async () => draw(await post("/api/plans/recheck", request()))),
       button("今日都不动", () => { body.replaceChildren(); status.textContent = "已结束比较"; })),
     status, body, el("div", { class: "field-row" }, question, kind, el("label", {}, pause, "暂停新增风险")), materialForm,
-    el("div", { class: "actions" }, button("发起公告跟进", async () => {
-      if (!question.value.trim()) throw Error("请填写待核对的公告线索");
-      await post("/api/research/tasks", { symbol, book_id: book, question: question.value, basis: "announcement",
-        followup_kind: kind.value, user_pause: pause.checked, registration_id: registrationId, materials: materials() });
-      await loadConditions();
-    }), button("查看待核实事项", loadConditions)), controls);
+    el("div", { class: "actions" }, submitAnnouncement, button("查看待核实事项", loadConditions)), controls, announcements.root);
 }
 
 export function accountEntry(api, book, symbol, notify, plan = {}) {

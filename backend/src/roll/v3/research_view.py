@@ -16,7 +16,7 @@ def brief_result(result):
         "status", "basis_date", "delivered_at", "parent_result_id", "precomputed_metrics", "payload", "gaps",
     )}
     public = result["public_input"]
-    summary["public_input"] = {"question": public.get("question"), "materials": [
+    summary["public_input"] = {"question": public.get("question"), "snapshot": {"as_of": public["snapshot"]["as_of"]}, "materials": [
         {key: material[key] for key in ("id", "title", "source", "locator") if key in material}
         for material in public["materials"]
     ]}

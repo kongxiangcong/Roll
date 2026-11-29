@@ -4,6 +4,7 @@ from dataclasses import asdict
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
+from uuid import uuid4
 import json
 
 from roll.market.calendar import is_session
@@ -36,6 +37,11 @@ CREATE TABLE IF NOT EXISTS forward_registration (
     registered_at TEXT NOT NULL,
     payload TEXT NOT NULL,
     UNIQUE (book_id, mode, decision_date)
+);
+CREATE TABLE IF NOT EXISTS announcement_followup (
+    followup_id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, book_id TEXT NOT NULL,
+    symbol TEXT NOT NULL, registration_id TEXT, plan_id TEXT, recorded_at TEXT NOT NULL,
+    question TEXT NOT NULL, materials TEXT NOT NULL, error TEXT, read_at TEXT, submission_receipt TEXT
 );
 CREATE TABLE IF NOT EXISTS shadow_settlement (
     registration_id TEXT NOT NULL REFERENCES forward_registration(registration_id),
@@ -232,9 +238,76 @@ class DecisionLedger:
             records = self._registered(db, book_id, start=start, end=end, as_of=clock, mode=mode)
             return [self._view(db, record, clock) for record in records]
 
+    def record_announcement(self, symbol, *, book_id, registration_id, question, followup_kind,
+                            user_pause, materials, now, submission_key=None):
+        from roll.v3.research_tasks import collect_materials
+
+        symbol = symbol.strip().upper()
+        if not symbol or not question.strip() or followup_kind not in ("entry_condition", "question"):
+            raise ValueError("请指定标的、公告问题及待核实权限")
+        cutoff = utc_timestamp(now)
+        frozen = collect_materials([{"received_at": cutoff, **item} for item in materials], cutoff)
+        public_materials = [{**{k: m[k] for k in ("title", "source", "locator", "url", "document_id",
+                             "received_at") if k in m}, "excerpt": m["content"]} for m in frozen]
+        key = "followup-" + (_identity(book_id, symbol, submission_key) if submission_key else uuid4().hex)
+        request_id = "request-" + uuid4().hex
+        fingerprint = _identity(registration_id, question.strip(), followup_kind, user_pause, materials)
+        with database(self.data_dir, write=True) as db:
+            ensure_schema(db, _SCHEMA)
+            if submission_key:
+                previous = db.execute("SELECT submission_receipt FROM announcement_followup WHERE followup_id=?",
+                                      (key,)).fetchone()
+                if previous:
+                    saved = json.loads(previous["submission_receipt"])
+                    if saved["fingerprint"] != fingerprint:
+                        raise ValueError("该提交标识已用于另一份公告内容")
+                    return saved["response"]
+            plan_id = None
+            if registration_id:
+                record = self._require_registration(db, registration_id)
+                if record["actual_book_id"] != book_id or record["mode"] == "reconstructed":
+                    raise ValueError("公告须归属原复盘的可操作账户")
+                entry = self._visible_plan(record, symbol, instant(now))
+                plan_id = self._real_revisions(db, record, instant(now))[symbol][-1]["plan_id"]
+                self._append_event(db, record, key, "finding", dict(symbol=entry["symbol"], plan_id=plan_id,
+                    category="research_hypothesis", reason=question, evidence_refs=[m["id"] for m in frozen],
+                    followup_id=key), instant(now))
+            else:
+                plans = PlanLedger(self.data_dir, db=db).active(book_id, release_cutoff=now)
+                plan_id = next((p["plan_id"] for p in reversed(plans) if p["symbol"] == symbol
+                                and p["published_at"] <= cutoff < p["valid_until"]), None)
+            open_condition(self.data_dir, book_id, symbol, followup_kind, question, at=now, db=db, key=key)
+            if user_pause:
+                open_condition(self.data_dir, book_id, symbol, "user_pause", question, at=now, db=db)
+            db.execute("""INSERT INTO announcement_followup (followup_id,request_id,book_id,symbol,registration_id,
+                       plan_id,recorded_at,question,materials) VALUES (?,?,?,?,?,?,?,?,?)""",
+                       (key, request_id, book_id, symbol, registration_id, plan_id, cutoff,
+                        question.strip(), json_text(public_materials)))
+            restricted = followup_kind == "entry_condition" or user_pause
+            decision = generate_plans(self.data_dir, book_id=book_id, symbols=[symbol], compare=not restricted,
+                recheck=restricted, recheck_symbols=[symbol] if restricted else None, publish=False,
+                trigger_reason="公告待核实", as_of=now, db=db)
+            response = dict(followup_id=key, request_id=request_id, registration_id=registration_id,
+                            plan_id=plan_id, recorded_at=cutoff, decision=decision)
+            if submission_key:
+                db.execute("UPDATE announcement_followup SET submission_receipt=? WHERE followup_id=?",
+                           (json_text(dict(fingerprint=fingerprint, response=response)), key))
+            return response
+
+    def announcements(self, db, book_id, symbol, registration_id):
+        ensure_schema(db, _SCHEMA)
+        rows = db.execute("""SELECT followup_id, request_id, registration_id, plan_id, question, error, recorded_at, read_at
+            FROM announcement_followup WHERE book_id=? AND symbol=? AND (? IS NULL OR registration_id=?)
+            ORDER BY recorded_at,rowid""", (book_id, symbol.upper(), registration_id, registration_id))
+        return [dict(row) for row in rows]
+
     def research_followup(self, followup_id):
         with database(self.data_dir) as db:
             ensure_schema(db, _SCHEMA)
+            announcement = db.execute("SELECT * FROM announcement_followup WHERE followup_id=?",
+                                      (followup_id,)).fetchone()
+            if announcement:
+                return {**dict(announcement), "materials": json.loads(announcement["materials"])}
             row = db.execute("""
                 SELECT recorded_at, json_extract(payload, '$.research_followup') AS item
                 FROM forward_event WHERE kind='finding'

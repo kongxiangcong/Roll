@@ -494,6 +494,7 @@ def decide(data: DecisionData, account: AccountSnapshot, budget: RiskBudget | No
             "max_industry_exposure": budget.max_industry_exposure if budget else None,
             "funds_needed_at": budget.funds_needed_at if budget else None,
             "budget_expires_at": budget.expires_at if budget else None,
+            "pause_conditions": budget.pause_conditions if budget else None,
         }
         action, quantity, target, fee, allocation_reason = "WATCH", 0, current, ZERO, "NO_FEASIBLE_STRATEGY"
         chosen = None

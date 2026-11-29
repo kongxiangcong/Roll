@@ -28,10 +28,10 @@ def clock(monkeypatch):
     return value
 
 
-def publish(path, version, thesis, gate="pass", extra=""):
+def publish(path, version, thesis, gate="pass", extra="", valid_until="2026-12-20T00:00:00+08:00"):
     dossiers = ResearchDossiers(path)
     dossiers.import_draft(SYMBOL, f"""---
-valid_until: "2026-12-20T00:00:00+08:00"
+valid_until: "{valid_until}"
 fundamental_gate: {gate}
 thesis_status: {thesis}
 evidence:
