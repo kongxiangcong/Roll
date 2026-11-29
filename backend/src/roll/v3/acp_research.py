@@ -16,6 +16,10 @@ class AcpExecutor(ResearchHarness):
         self.name = name
         self.profile = profile
 
+    @property
+    def model_id(self):
+        return self.profile.model_id or self.name
+
     def permissions(self):
         return {"protocol": "ACP v1", "client_capabilities": {}, "mcp_servers": [],
                 "runtime": "docker", "image": self.profile.image, "command": self.profile.command,
@@ -28,8 +32,14 @@ class AcpExecutor(ResearchHarness):
         engine = shutil.which("docker")
         if not engine:
             raise HarnessFailure("configuration", "ACP 助手需要本机 Docker 和已配置的本地镜像")
-        with runtime_directory(data_dir, receipt["attempt_id"]) as work:
+        with runtime_directory(data_dir, receipt["attempt_id"], scenario="public_input" in manifest) as work:
             env = {"HOME": str(work), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+            if "public_input" in manifest:
+                if self.profile.credential_env and self.profile.login_volume:
+                    raise HarnessFailure("configuration", "ACP 场景仅可选择一种模型凭证")
+                if not self.profile.model_id:
+                    raise HarnessFailure("configuration", "ACP 场景需要在本地配置中指定 model_id")
+                env["ROLL_ACP_MODEL_ID"] = self.profile.model_id
             info = run_process([engine, "image", "inspect", "--format", "{{.Id}}", self.profile.image],
                                env=env, cwd=work)
             image_id = info.stdout.decode().strip()

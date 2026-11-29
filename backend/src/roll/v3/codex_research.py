@@ -14,6 +14,10 @@ from roll.v3.research_harness import (
 class CodexExecutor(ResearchHarness):
     name = "codex"
 
+    @property
+    def model_id(self):
+        return MODEL
+
     def permissions(self):
         return {"tools": [], "sandbox": "read-only", "approval": "never", "model": MODEL,
                        "disabled_features": list(DISABLED_FEATURES), "settings": list(SETTINGS),
@@ -23,7 +27,7 @@ class CodexExecutor(ResearchHarness):
         executable = shutil.which("codex")
         if not executable:
             raise HarnessFailure("configuration", "找不到 codex 可执行文件，请检查 PATH 和安装版本")
-        with runtime_directory(data_dir, receipt["attempt_id"]) as work:
+        with runtime_directory(data_dir, receipt["attempt_id"], scenario="public_input" in manifest) as work:
             # No project or user configuration, inherited process environment, or session history.
             (work / ".roll-codex-root").touch()
             home = work / "home"

@@ -144,7 +144,7 @@ def _return_metrics(factors):
     peaks = accumulate(levels, max)
     return {
         'return': levels[-1] - 1,
-        'annualized_volatility': stdev(factor - 1 for factor in factors) * sqrt(252),
+        'annualized_volatility': stdev(factor - 1 for factor in factors) * sqrt(252) if len(factors) > 1 else None,
         'max_drawdown': min(level / peak - 1 for level, peak in zip(levels, peaks)),
     }
 
@@ -163,9 +163,9 @@ def _daily_return(previous, row, adjustment):
     return _close(row) / previous, 'raw_close'
 
 
-def _windows(sessions, rows, adjustments):
+def _windows(sessions, rows, adjustments, windows=WINDOWS):
     result = {}
-    for window in WINDOWS:
+    for window in windows:
         days = sessions[-(window + 1):]
         bars = [rows.get(day) for day in days]
         if len(days) <= window or not all(map(_effective, bars)):

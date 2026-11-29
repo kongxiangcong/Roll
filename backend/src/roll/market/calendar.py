@@ -85,3 +85,16 @@ def is_session(day: date, extension=None) -> bool:
             return day.isoformat() in extension
         raise ValueError(f"缺少 {year} 年交易日历")
     return day.weekday() < 5 and not any(start <= day.isoformat() <= end for start, end in ranges)
+
+
+def lookback_sessions(end, count, extension=()):
+    """Return up to count registered exchange sessions ending on or before end."""
+    day = date.fromisoformat(end)
+    days = []
+    while len(days) < count:
+        if is_session(day, extension=extension):
+            days.append(day.isoformat())
+        day -= timedelta(days=1)
+        if day.year < 2013:
+            break
+    return days[::-1]

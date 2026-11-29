@@ -2,6 +2,7 @@
 import json
 import math
 import platform
+import tempfile
 import shutil
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
@@ -71,9 +72,21 @@ class ResearchHarness(ABC):
                 print(json.dumps(event, ensure_ascii=False), file=stream)
 
 
+def runtime_path(data_dir, attempt_id):
+    data = Path(data_dir).resolve()
+    temp = Path(tempfile.gettempdir()).resolve()
+    if temp.is_relative_to(data):
+        temp = Path("/var/tmp").resolve()
+    if temp.is_relative_to(data):
+        raise HarnessFailure("configuration", "未配置数据目录外的临时运行位置")
+    token = sha256(f"{data}/{attempt_id}".encode()).hexdigest()
+    return temp / f"roll-research-{token}"
+
+
 @contextmanager
-def runtime_directory(data_dir, attempt_id):
-    root = Path(data_dir).resolve() / "research-attempts" / attempt_id / "runtime"
+def runtime_directory(data_dir, attempt_id, *, scenario=False):
+    root = (runtime_path(data_dir, attempt_id) if scenario
+            else Path(data_dir).resolve() / "research-attempts" / attempt_id / "runtime")
     root.mkdir(mode=0o700)
     try:
         yield root
@@ -165,6 +178,9 @@ class Reply(Contract):
 
 def record_input(public, receipt, data_dir):
     prompt = json.dumps(public, ensure_ascii=False, separators=(",", ":")).encode()
+    if "execution_sha256" in receipt:
+        receipt["public_input_sha256"] = sha256(prompt).hexdigest()
+        return prompt
     receipt["input_sha256"] = sha256(prompt).hexdigest()
     input_ref = Path(receipt["log_ref"]).with_name("public-input.json")
     (Path(data_dir) / input_ref).write_bytes(prompt)
@@ -175,6 +191,9 @@ def record_input(public, receipt, data_dir):
 def harness_request(manifest):
     from roll.v3.research_tasks import preflight_gaps
 
+    if "public_input" in manifest:
+        from roll.v3.research_scenarios import ScenarioReply
+        return manifest["public_input"], manifest["prompt"], ScenarioReply, False
     if is_development(manifest):
         return manifest, DEVELOPMENT_INSTRUCTIONS, DevelopmentReply, False
     public = public_text(manifest)
@@ -189,7 +208,7 @@ def read_reply(output, public, response_model):
         reply = response_model.model_validate_json(output.read_bytes(), strict=True).model_dump()
     except ValueError:
         raise HarnessFailure("invalid_response", "助手最终回包与本次研究要求的格式不符") from None
-    if response_model is DevelopmentReply:
+    if response_model is not Reply:
         return reply
     if any(not gap["reason"].strip() or not gap["required_evidence"].strip() for gap in reply["gaps"]):
         raise HarnessFailure("invalid_response", "证据缺口须说明原因和所需材料")

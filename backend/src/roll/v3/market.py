@@ -19,6 +19,7 @@ RECONSTRUCTED_RESEARCH = 'RECONSTRUCTED_RESEARCH'
 LIVE_RUN = 'LIVE_RUN'
 USE_MODES = (STRICT_HISTORICAL_AS_OF, RECONSTRUCTED_RESEARCH, LIVE_RUN)
 SELECTION_RULES_VERSION = 'market-v1'
+RESEARCH_SELECTION_RULES = 'research-period-v1'
 DEFAULT_SOURCE_PRIORITY = ('fuyao', 'investoday')
 
 _SCHEMA = """
@@ -45,6 +46,8 @@ CREATE TABLE IF NOT EXISTS observation (
 );
 CREATE INDEX IF NOT EXISTS observation_key
     ON observation(series, symbol, trade_date, item_id, source, seq);
+CREATE TABLE IF NOT EXISTS research_snapshot_calendar (snapshot_id TEXT PRIMARY KEY, sessions TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS research_snapshot_clock (snapshot_id TEXT PRIMARY KEY, requested_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS data_snapshot (
     snapshot_id TEXT PRIMARY KEY,
     as_of TEXT NOT NULL,
@@ -107,11 +110,20 @@ def append_observations(data_dir, observations):
                 'withdrawn': int(item.get('withdrawn', False)),
                 'payload': _encode(payload),
             }
+            if item.get('semantic_hash') and db.execute("""
+                SELECT 1 FROM observation WHERE series=? AND symbol=? AND trade_date=? AND item_id=? AND source=?
+                AND json_extract(payload, '$.version_hash')=?
+                AND json_extract(payload, '$.disclosed_at') IS ? LIMIT 1
+            """, (*key, item['semantic_hash'], payload.get('disclosed_at'))).fetchone():
+                continue
             previous = db.execute("""
                 SELECT * FROM observation
                 WHERE series=? AND symbol=? AND trade_date=? AND item_id=? AND source=?
                 ORDER BY seq DESC LIMIT 1
             """, key).fetchone()
+            if (previous and item.get('semantic_hash')
+                    and json.loads(previous['payload']).get('version_hash') == item['semantic_hash']):
+                continue
             if previous and all(previous[field] == version[field] for field in _VERSION_FIELDS):
                 continue
             db.execute("""
@@ -181,6 +193,12 @@ def persist_snapshot(data_dir, snapshot, *, db=None):
             VALUES(?,?,?,?,?,?,?)
         """, (snapshot_id, snapshot['as_of'], snapshot['max_seq'], snapshot['use_mode'], _encode(snapshot['scope']),
               snapshot['selection_rules_version'], _encode(snapshot['source_priority'])))
+        if snapshot.get('calendar_extension'):
+            connection.execute("INSERT OR IGNORE INTO research_snapshot_calendar VALUES (?,?)",
+                               (snapshot_id, _encode(snapshot['calendar_extension'])))
+        if 'requested_at' in snapshot:
+            connection.execute("INSERT OR IGNORE INTO research_snapshot_clock VALUES (?,?)",
+                               (snapshot_id, snapshot['requested_at']))
     return {'snapshot_id': snapshot_id, **snapshot}
 
 
@@ -212,6 +230,13 @@ def _snapshot(db, snapshot_id):
     result = dict(row)
     result['scope'] = json.loads(result['scope'])
     result['source_priority'] = json.loads(result['source_priority'])
+    if result['selection_rules_version'] == RESEARCH_SELECTION_RULES:
+        calendar = db.execute('SELECT sessions FROM research_snapshot_calendar WHERE snapshot_id=?',
+                              (snapshot_id,)).fetchone()
+        result['calendar_extension'] = json.loads(calendar[0]) if calendar else []
+        result['requested_at'] = db.execute('SELECT requested_at FROM research_snapshot_clock WHERE snapshot_id=?',
+                                            (snapshot_id,)).fetchone()[0]
+        return result
     if result['selection_rules_version'] not in (SELECTION_RULES_VERSION, ETF_SELECTION_RULES, DISCLOSURE_SELECTION_RULES):
         raise ValueError(f"未知选源规则 {result['selection_rules_version']}")
     return result
@@ -246,6 +271,9 @@ def _uses_etf_rules(row, snapshot):
 
 
 def _visible_at(row, snapshot):
+    if snapshot.get('selection_rules_version') == RESEARCH_SELECTION_RULES:
+        from roll.v3.research_availability import research_visible_at
+        return research_visible_at(row, snapshot)
     if row['series'] in DISCLOSURE_SERIES or _uses_etf_rules(row, snapshot):
         return etf_visible_at(row, snapshot)
     verified = row['available_at'] if row['available_evidence'] else None
@@ -320,7 +348,7 @@ def _date_range(start, end):
         day += timedelta(days=1)
 
 
-def _coverage(scope, observations, states, warmup):
+def _coverage(scope, observations, states, warmup, extension=None):
     price_series = scope['series'] in {'daily_bar', 'daily_open'}
     actual = sorted({row['trade_date'] for row in observations})
     expected = []
@@ -328,7 +356,7 @@ def _coverage(scope, observations, states, warmup):
     if price_series:
         for day in _date_range(scope['start'], scope['end']):
             try:
-                if is_session(day):
+                if is_session(day, extension):
                     expected.append(str(day))
             except ValueError:
                 calendar_unknown.append(str(day))
@@ -389,7 +417,7 @@ def read_snapshot(data_dir, snapshot_id, *, series='daily_bar', symbol=None, sta
                 if observation:
                     observations.append(observation)
                     selected[observation['seq']] = observation
-            coverage.append(_coverage(scope, observations, states, warmup))
+            coverage.append(_coverage(scope, observations, states, warmup, snapshot.get("calendar_extension")))
     return {'snapshot': snapshot, 'cutoff': cutoff,
             'observations': sorted(selected.values(), key=lambda row: (
                 row['trade_date'], row['series'], row['symbol'], row['item_id'])),

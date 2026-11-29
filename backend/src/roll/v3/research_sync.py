@@ -1,0 +1,80 @@
+"""One public acquisition batch followed by local, deterministic workbench reads."""
+from roll.v3.decision_controls import conditions
+from roll.v3.etf_basket import build_etf_daily_report
+from roll.v3.etf_observations import DISCLOSURE_SERIES, ETF_SERIES
+from roll.v3.industry import build_industry_report
+from roll.v3.market import append_observations
+from roll.v3.overview import build_market_watchlist
+from roll.v3.research_materials import material_records
+from roll.v3.research_series import _observation_records, series_request, storage_key
+from roll.v3.review import DecisionLedger
+from roll.v3.watchlist import list_watchlist
+
+
+def _sync_dependencies(service):
+    by_series = {}
+    for scenario_id in ("market_long", "market_mid", "market_short"):
+        for dep in service.scenarios[scenario_id].dependencies:
+            by_series.setdefault(dep["series"], dep)
+    return list(by_series.values())
+
+
+def _materials_for(materials, request):
+    return [item for item in materials if item.get("scenario_id") == request["scenario_id"]
+            and item.get("target_id", request["target_id"]) == request["target_id"]]
+
+
+def prepare_sync(service, request):
+    path = service.data_dir
+    symbols = [item["symbol"] for item in list_watchlist(path)]
+    request = {**request, "target_type": "market", "scenario_id": "global_sync", "intent": "sync",
+               "watch_symbols": symbols, "native_series": ["daily_bar", "adjustment_factor", "industry_index",
+                       "industry_membership", *ETF_SERIES, *DISCLOSURE_SERIES, "announcement"]}
+    deps = _sync_dependencies(service)
+    incoming, names = series_request(path, deps, request)
+    try:
+        batch = service.provider(incoming) if service.provider else {}
+    except (OSError, TimeoutError) as error:
+        batch = {"gaps": [dict(series=dep["series"], reason="fetch_failed",
+                               required_evidence=f"重新获取 {dep['series']}：{error}") for dep in deps]}
+    rows = batch.get("observations", [])
+    for row in rows:
+        if row["series"].startswith("industry:") or row.get("symbol") in symbols:
+            series, symbol = storage_key(row["series"], row.get("symbol", request["target_id"]))
+            names[series, symbol.upper()] = row["series"]
+    records = _observation_records(rows, request["target_id"], names)
+    materials = batch.get("materials", [])
+    for symbol in symbols:
+        disclosure = [item for item in materials if (item.get("target_id") or item.get("symbol")) == symbol]
+        if disclosure:
+            _, stock_materials, _ = material_records(
+                {**request, "target_type": "stock", "target_id": symbol}, {"materials": disclosure})
+            records.extend(stock_materials)
+            catalog_ids = {r["item_id"] for r in stock_materials}
+            for item in disclosure:
+                document_id = item.get("document_id") or item.get("url")
+                if document_id and document_id not in catalog_ids:
+                    records.append(dict(series="announcement", symbol=symbol, item_id=document_id,
+                                        trade_date=item.get("period_date") or item["received_at"][:10],
+                                        source=item["source"], source_ref=item["locator"], received_at=item["received_at"],
+                                        available_at=item.get("available_at", item["received_at"]),
+                                        available_evidence=item.get("available_evidence"),
+                                        payload=dict(title=item["title"], disclosed_at=item.get("disclosed_at"),
+                                                     metadata_only=True)))
+    ingestion = append_observations(path, [*batch.get("native_observations", []), *records])
+    cutoff = request["as_of"]
+    watchlist = build_market_watchlist(path, as_of=cutoff)
+    ledger = DecisionLedger(path)
+    open_conditions = {symbol: conditions(path, "real", symbol, at=cutoff) for symbol in symbols}
+    followups = {symbol: ledger.research_followups(symbol, as_of=cutoff) for symbol in symbols}
+    status = {symbol: {**service.stock_status(symbol, as_of=cutoff, purpose=request["purpose"]),
+                       "has_open_condition": bool(open_conditions[symbol]), "has_followup": bool(followups[symbol])}
+              for symbol in symbols}
+    reports = dict(ingestion=ingestion, watchlist=watchlist, industry=build_industry_report(path, as_of=cutoff),
+                   etf=build_etf_daily_report(path, as_of=cutoff), conditions=open_conditions, followups=followups,
+                   stock_status=status)
+
+    def prefetched(layer):
+        return {"gaps": batch.get("gaps", []), "materials": _materials_for(materials, layer)}
+
+    return reports, prefetched

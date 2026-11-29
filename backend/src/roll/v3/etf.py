@@ -67,6 +67,22 @@ def _text(amount):
     return format(amount, 'f') if amount is not None else None
 
 
+def estimate_etf_amounts(shares, prior, nav, split, *, comparable_basis):
+    """Value the adjacent-session share change at the same-day unit NAV."""
+    comparable = flow = assets = None
+    with localcontext() as context:
+        precision = [len(value.as_tuple().digits) + abs(value.as_tuple().exponent)
+                     for value in (shares, prior, nav, split) if value is not None]
+        context.prec = max(context.prec, 4 * max(precision, default=0))
+        if prior is not None and comparable_basis:
+            comparable = prior if split is None else prior * split
+        if comparable is not None and shares is not None and nav is not None:
+            flow = (shares - comparable) * nav
+        if shares is not None and nav is not None:
+            assets = shares * nav
+    return comparable, flow, assets
+
+
 def _etf_day(records, symbol, day, previous):
     inputs = {
         'shares': _field(records, 'etf_shares', day),
@@ -86,17 +102,7 @@ def _etf_day(records, symbol, day, previous):
         split_status = inputs['split']['status']
         if basis_changed or today_basis.get('split_required') or split_status not in {'missing', 'withdrawn', 'not_visible'}:
             missing['split'] = 'conversion_basis_unverified' if split_status == 'missing' else split_status
-    comparable = flow = assets = None
-    with localcontext() as context:
-        precision = [len(value.as_tuple().digits) + abs(value.as_tuple().exponent)
-                     for value in (shares, prior, nav, split) if value is not None]
-        context.prec = max(context.prec, 4 * max(precision, default=0))
-        if prior is not None and 'split' not in missing:
-            comparable = prior if split is None else prior * split
-        if not missing:
-            flow = (shares - comparable) * nav
-        if shares is not None and nav is not None:
-            assets = shares * nav
+    comparable, flow, assets = estimate_etf_amounts(shares, prior, nav, split, comparable_basis='split' not in missing)
     return {
         'symbol': symbol, 'trade_date': day, 'previous_trade_date': previous,
         'shares': _text(shares), 'previous_shares': _text(prior),

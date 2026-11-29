@@ -106,8 +106,10 @@ def abandon(db, receipt):
 
 
 def read_receipt(data_dir, receipt):
-    # Only running/cancelling attempts hold an OS lock; pending attempts await a worker claim.
-    if receipt["status"] in ("running", "cancelling") and receipt.get("receipt_version") == 2:
+    # A queued scenario retains its owner's lock until its single worker completes.
+    owned = receipt["status"] in ("running", "cancelling") or (
+        receipt["status"] == "pending" and receipt.get("execution_sha256"))
+    if owned and receipt.get("receipt_version") == 2:
         with attempt_lock(data_dir, receipt["attempt_id"], observe=True) as lock:
             if lock is not None:
                 if receipt.get("supervised") or receipt.get("executor") == "codex":
@@ -115,8 +117,12 @@ def read_receipt(data_dir, receipt):
                     # the child lock until every descendant has actually been reaped.
                     with attempt_lock(data_dir, receipt["attempt_id"], children=True, wait=True):
                         if re.fullmatch(r"attempt-[0-9a-f]{32}", receipt["attempt_id"]):
-                            runtime = Path(data_dir) / "research-attempts" / receipt["attempt_id"] / "runtime"
-                            if runtime.exists():
+                            if receipt.get("execution_sha256"):
+                                from roll.v3.research_harness import runtime_path
+                                runtime = runtime_path(data_dir, receipt["attempt_id"])
+                            else:
+                                runtime = Path(data_dir) / "research-attempts" / receipt["attempt_id"] / "runtime"
+                            if runtime.is_dir() and not runtime.is_symlink():
                                 shutil.rmtree(runtime)
                 with task_database(data_dir, write=True) as db:
                     row = db.execute("SELECT receipt FROM research_attempt WHERE attempt_id=?",
@@ -411,7 +417,9 @@ def list_tasks(data_dir, *, symbol=None, kind=None):
         for row in rows:
             manifest = json.loads(row["manifest"])
             task_kind = "development_experiment" if is_development(manifest) else "dossier"
-            if target_symbol and manifest.get("symbol", "").upper() != target_symbol:
+            if manifest.get("scenario_id"):
+                task_kind = "scenario"
+            if target_symbol and manifest.get("symbol", manifest.get("target_id", "")).upper() != target_symbol:
                 continue
             if kind and task_kind != kind:
                 continue
@@ -435,6 +443,8 @@ def list_tasks(data_dir, *, symbol=None, kind=None):
                 "latest_attempt": latest,
                 "attempts": attempts,
             }
+            if task_kind == "scenario":
+                entry.update({key: manifest[key] for key in ("scenario_id", "target_id", "target_type", "thread_kind")})
             if task_kind == "development_experiment":
                 entry["preset_id"] = (manifest.get("preset") or {}).get("id")
                 entry["archives"] = read_development_archives(db, row["task_id"])
@@ -708,11 +718,8 @@ def prepare_claim(data_dir, receipt, frozen, executor):
                            log_ref=None, exit_code=None, error=f"无法创建尝试日志（errno={error.errno}）")
 
 
-def run_claimed(data_dir, receipt, frozen, executor, *, development_public=None):
+def supervise_attempt(data_dir, receipt, deadline):
     attempt_id = receipt["attempt_id"]
-    external = isinstance(executor, ResearchHarness)
-    deadline = time.monotonic() + executor.timeout if external else None
-
     def check_state():
         with task_database(data_dir) as db:
             row = db.execute("SELECT json_extract(receipt, '$.status') FROM research_attempt WHERE attempt_id=?",
@@ -735,6 +742,16 @@ def run_claimed(data_dir, receipt, frozen, executor, *, development_public=None)
             receipt["exit_code"] = process.returncode
             raise AttemptStopped("interrupted", f"研究命令被信号 {-process.returncode} 终止")
         return process
+
+    return supervised
+
+
+def run_claimed(data_dir, receipt, frozen, executor, *, development_public=None):
+    attempt_id = receipt["attempt_id"]
+    external = isinstance(executor, ResearchHarness)
+    deadline = time.monotonic() + executor.timeout if external else None
+
+    supervised = supervise_attempt(data_dir, receipt, deadline) if external else None
 
     def commit(completed, draft=None):
         with task_database(data_dir, write=True) as db:
