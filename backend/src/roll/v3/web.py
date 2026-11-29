@@ -37,6 +37,7 @@ from roll.v3.decision_controls import cancel_exit, conditions, request_exit, res
 from roll.v3.watchlist import set_tracking, add_watchlist, list_watchlist, remove_watchlist, reorder_watchlist
 from roll.v3.research import ResearchDossiers
 from roll.v3.public_research import PublicResearchProvider, research_service
+from roll.v3.research_proposals import read_dossier_draft
 from roll.v3.research_web import EtfSyncInput, research_router
 from roll.v3.research_runner import ResearchRunner
 from roll.v3.research_tasks import (
@@ -55,6 +56,7 @@ from roll.v3.research_tasks import (
 from roll.v3.review import DecisionLedger
 from roll.v3.storage import instant
 from roll.v3.strategy import StrategyRegistry
+from roll.v3.subjective_web import subjective_router
 
 
 ASSETS = Path(__file__).with_name("workbench")
@@ -92,16 +94,41 @@ class DecisionInput(PlanInput):
     strategy_versions: list[str] = Field(default_factory=list)
 
 
+class OutflowInput(BaseModel):
+    outflow_id: str
+    purpose: str
+    due_date: str
+    amount: Decimal = Field(gt=0)
+
+
 class CashReserveInput(BaseModel):
     symbol: str
     budget_id: str
     cash_reserve: Decimal = Field(ge=0)
+    scheduled_outflows: list[OutflowInput] = Field(default_factory=list)
+    max_drawdown_amount: Decimal | None = Field(default=None, ge=0)
+    max_drawdown_fraction: Decimal | None = Field(default=None, ge=0, le=1)
+    monthly_contribution: Decimal | None = Field(default=None, ge=0)
 
 
 class AccountEventInput(BaseModel):
     event_id: str = Field(min_length=1)
     effective_at: str
     known_at: str | None = None
+
+
+class CashInput(AccountEventInput):
+    delta: Decimal
+    outflow_id: str | None = None
+    broker_available_after: Decimal | None = Field(default=None, ge=0)
+
+
+class CorrectionInput(BaseModel):
+    event_id: str = Field(min_length=1)
+    target_event_id: str
+    replacement: dict | None
+    known_at: str | None = None
+    reason: str | None = None
 
 
 class FillInput(AccountEventInput):
@@ -202,6 +229,7 @@ class SupplementTaskInput(BaseModel):
 
 
 class DevelopmentTaskInput(BaseModel):
+    symbol: str = "600362.SH"
     preset_id: str = PRESET_ID
     snapshot_id: str | None = None
     executor: str | None = None
@@ -289,6 +317,7 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
     app = FastAPI(title="Roll 盘后工作台", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.research_service = service
     app.include_router(research_router(service))
+    app.include_router(subjective_router(data_dir, clock))
     app.state.research_runner = runner
     app.state.market_sync_runner = sync_runner
     dossiers = ResearchDossiers(data_dir)
@@ -335,7 +364,19 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
 
     @app.post("/api/account/{book_id}/cash-reserve")
     def adjust_cash_reserve(book_id: str, payload: CashReserveInput):
-        return plans.adjust_cash_reserve(book_id, now=clock(), **payload.model_dump())
+        return plans.adjust_cash_reserve(book_id, now=clock(), **payload.model_dump(exclude_unset=True))
+
+    @app.post("/api/account/{book_id}/cash")
+    def record_cash(book_id: str, payload: CashInput):
+        values = payload.model_dump()
+        values["known_at"] = values["known_at"] or clock()
+        return accounts.record_cash(book_id, **values)
+
+    @app.post("/api/account/{book_id}/corrections")
+    def correct_event(book_id: str, payload: CorrectionInput):
+        values = payload.model_dump()
+        values["known_at"] = values["known_at"] or clock()
+        return accounts.correct(book_id, **values)
 
     @app.post("/api/account/{book_id}/fills")
     def record_fill(book_id: str, payload: FillInput):
@@ -510,12 +551,12 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
         return cancel_attempt(data_dir, attempt_id)
 
     @app.get("/api/development/presets")
-    def development_presets():
-        return [development_preset(PRESET_ID)]
+    def development_presets(symbol: str = "600362.SH"):
+        return [development_preset(PRESET_ID, symbol=symbol)]
 
     @app.post("/api/development/tasks")
     def create_development_task(payload: DevelopmentTaskInput):
-        preset = development_preset(payload.preset_id)
+        preset = development_preset(payload.preset_id, symbol=payload.symbol)
         snapshot_id = payload.snapshot_id
         if not snapshot_id:
             candidates = [
@@ -525,7 +566,7 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
             if not candidates:
                 raise ValueError("缺少可用于开发实验的历史数据快照")
             snapshot_id = candidates[-1]["snapshot_id"]
-        manifest, dev_receipt = prepare_development(data_dir, snapshot_id, preset_id=payload.preset_id)
+        manifest, dev_receipt = prepare_development(data_dir, snapshot_id, preset_id=payload.preset_id, symbol=payload.symbol)
         receipt = enqueue_task(data_dir, manifest, development_receipt=dev_receipt)
         return _submit(receipt, executor_name=payload.executor, timeout=payload.timeout)
 
@@ -568,7 +609,7 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
 
     @app.get("/api/research/{symbol}/drafts")
     def read_draft(symbol: str, version: str | None = None, source_result_id: str | None = None):
-        return dossiers.draft(symbol, version, source_result_id=source_result_id)
+        return read_dossier_draft(data_dir, symbol, version, source_result_id)
 
     @app.post("/api/research/{symbol}/drafts")
     def import_draft(symbol: str, draft: DraftInput):
@@ -626,6 +667,13 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
     def recheck_plans(inputs: DecisionInput):
         return generate_plans(data_dir, **inputs.model_dump(exclude={"confirm_symbols"}), publish=False,
                               trigger_reason="研究发布后重核", recheck=True)
+
+    @app.get("/api/plans/{plan_id}/replay")
+    def replay_plan(plan_id: str):
+        result = plans.replay(plan_id)
+        if result is None:
+            raise HTTPException(404, f"计划版本 {plan_id} 不存在")
+        return result
 
     @app.get("/api/plans/{plan_id}")
     def read_plan(plan_id: str):

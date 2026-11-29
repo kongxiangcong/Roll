@@ -33,7 +33,7 @@ export function announcementReceipts(api, symbol, book, registrationId, button, 
       });
       read.append(item.read_at ? "已读本次结果" : mark);
       detail.replaceChildren(el("strong", {}, "研究结果 " + resultId), stockResult(result), read,
-        ...(status === "delivered" ? [sourceDraft(api, symbol, () => resultId).root] : []));
+        ...(status === "delivered" ? [sourceDraft(api, symbol, () => resultId, book).root] : []));
     }
     return el("section", { class: "stack", "aria-label": item.question },
       el("strong", {}, item.question), el("span", {}, states[status]),

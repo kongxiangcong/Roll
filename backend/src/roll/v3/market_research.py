@@ -256,11 +256,12 @@ def industry_at(data_dir, snapshot_id, symbol, day, cutoff, db):
     return next(iter(indices)) if len(indices) == 1 else None
 
 
-def freeze_symbol_market(data_dir, symbols, start, day, cutoff, db, *, market_mode, market_as_of, dossiers):
+def freeze_symbol_market(data_dir, symbols, start, day, cutoff, db, *, market_mode, market_as_of, dossiers, feature_symbols=()):
     scope = _scope(symbols, DEFAULT_BENCHMARK, start, day)
     scope.extend(
         dict(series="research_feature", symbol=symbol, start="1900-01-01", end=day)
-        for symbol, dossier in dossiers.items() if dossier and dossier.get("invalidation_triggers")
+        for symbol in sorted(set(feature_symbols) | {sym for sym, doc in dossiers.items()
+                                                    if doc and doc.get("invalidation_triggers")})
     )
     initial = freeze_snapshot(data_dir, as_of=market_as_of, use_mode=market_mode, scope=scope, db=db)
     industries = {industry_at(data_dir, initial["snapshot_id"], symbol, day, cutoff, db) for symbol in symbols}

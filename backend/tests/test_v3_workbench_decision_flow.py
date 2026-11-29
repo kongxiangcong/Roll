@@ -86,8 +86,11 @@ def test_followup_levels_persist_after_attempts(workbench, tmp_path):
     page.get_by_role("button", name="独立试算").click()
     pw.expect(page.get_by_role("button", name="确认 " + SYMBOL)).to_be_disabled()
     assert [i["kind"] for i in api.get("/api/conditions/" + SYMBOL).json()].count("entry_condition") == 1
-    page.get_by_role("button", name="研究发布后重核").click()
-    pw.expect(page.get_by_text("修订 ", exact=False).first).to_contain_text("行情截止")
+    with page.expect_response(lambda response: response.url.endswith("/plans/recheck")) as rechecked:
+        page.get_by_role("button", name="研究发布后重核").click()
+    revised, = rechecked.value.json()["plans"]
+    receipt = page.get_by_role("region", name="已落账修订").filter(has_text=revised["plan_id"])
+    pw.expect(receipt).to_contain_text("行情截止")
 
 
 def test_compare_wait_confirm_and_record_partial_fill(workbench, tmp_path):
@@ -133,3 +136,85 @@ def test_risk_exit_remains_first_after_removal(workbench, tmp_path, clock):
     page.on("dialog", lambda dialog: dialog.accept())
     page.get_by_role("button", name="单独撤销退出目标").click()
     pw.expect(page.get_by_text("暂无待执行风险退出")).to_be_visible()
+
+
+def test_strategy_tracking_shows_each_symbols_own_admission(workbench, tmp_path):
+    from roll.v3.strategy import StrategyRegistry
+    page, api = workbench
+    copper = admit(tmp_path)
+    bank = "600036.SH"
+    page.goto("http://roll.test/#decision/" + SYMBOL)
+    eligibility = page.get_by_role("region", name="本票规则策略资格")
+    pw.expect(eligibility).to_contain_text(copper, timeout=2500)
+    pw.expect(eligibility).to_contain_text("本票已准入")
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.get_by_role("button", name="预览并关联方案跟踪").click()
+    pw.expect(page.get_by_role("button", name="退回观察")).to_be_visible()
+    page.reload()
+    pw.expect(eligibility).to_contain_text("当前关联 " + copper)
+    other = StrategyRegistry(tmp_path).freeze_default(symbol=bank, frozen_at=DECISION)["strategy"]["version"]
+    api.post("/api/watchlist", json={"symbol": bank})
+    page.goto("http://roll.test/#decision/" + bank)
+    pw.expect(eligibility).to_contain_text(other)
+    pw.expect(eligibility).to_contain_text("本票未准入")
+    pw.expect(eligibility).not_to_contain_text(copper)
+    page.get_by_role("button", name="独立试算").click()
+    pw.expect(page.get_by_role("region", name=bank + " 规则候选")).to_contain_text("策略未获主动决策准入")
+    page.reload()
+    pw.expect(eligibility).to_contain_text(other)
+
+
+def test_author_reopens_confirms_and_links_subjective_terms(workbench, tmp_path, clock):
+    from decimal import Decimal
+    from roll.v3.account import AccountLedger
+    from roll.v3.market import append_observations
+
+    page, api = workbench
+    ledger = AccountLedger(tmp_path)
+    ledger.initialize("real", cash=50000, available_cash=50000, effective_at=clock[0], known_at=clock[0])
+    ledger.set_risk_budget("real", budget_id="budget", cash_reserve=0, max_total_exposure=1,
+                           max_symbol_exposure=1, max_industry_exposure=1,
+                           effective_at=clock[0], known_at=clock[0])
+    publish(tmp_path, "manual", "intact")
+    append_observations(tmp_path, [dict(series="daily_bar", symbol=SYMBOL, trade_date=clock[0][:10],
+        received_at=clock[0], source="fixture", payload={"close": "10", "trading_status": "trading"})])
+    api.put("/api/watchlist/" + SYMBOL + "/tracking", json={"mode": "observe"}).raise_for_status()
+    page.goto("http://roll.test/#decision/" + SYMBOL)
+    panel = page.get_by_role("region", name="主观交易预案")
+    panel.get_by_text("编辑预案条款", exact=True).click(timeout=2500)
+    panel.get_by_label("入场价下限").fill("9")
+    panel.get_by_label("入场价上限").fill("10")
+    panel.get_by_label("总股数上限").fill("300")
+    panel.get_by_label("硬止损价").fill("8")
+    panel.get_by_label("止盈价").fill("13")
+    panel.get_by_label("失效条件字段").fill("close")
+    panel.get_by_label("失效条件阈值").fill("7")
+    panel.get_by_label("失效处置").select_option("exit")
+    panel.get_by_label("预案有效期截止").fill("2026-12-10T16:00")
+    panel.get_by_role("button", name="保存预案草稿").click()
+    pw.expect(panel).to_contain_text("草稿已保存")
+    page.reload()
+    panel.get_by_text("编辑预案条款", exact=True).click()
+    pw.expect(panel.get_by_label("总股数上限")).to_have_value("300")
+    panel.get_by_role("button", name="预览预案").click()
+    pw.expect(panel).to_contain_text("300 股")
+    panel.get_by_label("预案确认人").fill("账户持有人")
+    panel.get_by_role("button", name="确认预案生效").click()
+    pw.expect(panel).to_contain_text("已确认")
+    assert api.get("/api/watchlist").json()[0]["tracking_mode"] == "observe"
+    assert api.get("/api/plans").json() == []
+    panel.get_by_role("button", name="关联此预案并跟踪").click()
+    pw.expect(panel).to_contain_text("已关联")
+    page.reload()
+    panel.get_by_text("编辑预案条款", exact=True).click()
+    panel.get_by_label("总股数上限").fill("100")
+    panel.get_by_role("button", name="保存预案草稿").click()
+    pw.expect(panel).to_contain_text("草稿已保存")
+    panel.get_by_role("button", name="预览预案").click()
+    pw.expect(panel).to_contain_text("100 股")
+    page.get_by_role("button", name="独立试算").click()
+    pw.expect(page.get_by_role("button", name="确认 " + SYMBOL)).to_be_enabled()
+    with page.expect_response(lambda r: r.url.endswith("/plans/confirm")) as response:
+        page.get_by_role("button", name="确认 " + SYMBOL).click()
+    plan, = response.value.json()["confirmed"]
+    assert plan["quantity"] == 300 and Decimal(plan["limit_price"]) == 10

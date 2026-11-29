@@ -142,7 +142,8 @@ def project_reservation(plan, events, fills, *, as_of, replacing_session, replac
     # A pending order can execute against the same allowance as the plan or condition.
     amount = max(ordinary.amount, conditional.amount, order_amount)
     quantity = max(ordinary.quantity, conditional.quantity, order_quantity)
-    reservation = PlanReservation(plan["symbol"], amount, quantity, offset, side)
+    reservation = PlanReservation(plan["symbol"], amount, quantity, offset, side,
+                                  Decimal(plan["stop_price"]) if plan["stop_price"] is not None else None)
     details = {
         "plan_id": plan["plan_id"], "symbol": plan["symbol"], "session": plan["session"], "side": side,
         "expires_at": plan["expires_at"], "max_amount": money(cap.amount), "order_quantity": cap.quantity,

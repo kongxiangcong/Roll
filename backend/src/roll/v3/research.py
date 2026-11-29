@@ -55,6 +55,27 @@ def _check_refs(refs, available, field):
     return refs
 
 
+def has_fundamental_evidence(refs, evidence):
+    """Accept a company disclosure or a positioned legacy company filing."""
+    for ref in refs:
+        item = evidence.get(ref)
+        if not item or ref.endswith(("#stock-close", "#industry-comparison")):
+            continue
+        if item.get("snapshot_id") and item["snapshot_id"] == item.get("document_id"):
+            continue
+        classification = item.get("classification")
+        if classification:
+            if classification == "disclosure":
+                return True
+            continue
+        # Older imports described the filing in its title without classifying it.
+        filing_titles = ("公告", "定期报告", "季度报告", "年度报告", "财务报告", "季报", "年报", "财报",
+                         "annual report", "quarterly report", "10-k", "10-q")
+        if any(term in item["title"].lower() for term in filing_titles):
+            return True
+    return False
+
+
 def _validated_draft(draft, *, reviewer=None):
     as_of = _timestamp(draft.get("as_of") or draft["imported_at"])
     if not draft.get("valid_until"):
@@ -104,6 +125,11 @@ def _validated_draft(draft, *, reviewer=None):
             raise ValueError(f"constraint_basis.{constraint} 须列出依据")
         refs = _check_refs(entry.get("evidence_refs", []), evidence, f"constraint_basis.{constraint}")
         basis[constraint] = {"evidence_refs": refs} if refs or reviewer is None else {"confirmed_by": reviewer}
+        if "hypothesis_ids" in entry:
+            ids = _list(entry["hypothesis_ids"], f"constraint_basis.{constraint}.hypothesis_ids")
+            if not all(isinstance(key, str) and key for key in ids):
+                raise ValueError("约束关联须使用研究假设标识")
+            basis[constraint]["hypothesis_ids"] = ids
         rationale = entry.get("rationale")
         if rationale is not None and not isinstance(rationale, str):
             raise ValueError(f"constraint_basis.{constraint}.rationale 须为文字")
@@ -111,8 +137,9 @@ def _validated_draft(draft, *, reviewer=None):
             basis[constraint]["rationale"] = rationale.strip()
 
     if reviewer is not None:
-        if fundamental_gate == "pass" and not basis["fundamental_gate"].get("evidence_refs"):
-            raise ValueError("fundamental_gate=pass 须在 constraint_basis.fundamental_gate 引用对应证据")
+        gate_refs = basis["fundamental_gate"].get("evidence_refs", ())
+        if fundamental_gate == "pass" and not has_fundamental_evidence(gate_refs, evidence):
+            raise ValueError("fundamental_gate=pass 须在 constraint_basis.fundamental_gate 引用对应基本面事实证据")
         for field, permits_risk in (("thesis_status", thesis_status == "intact"),
                                     ("strategy_whitelist", bool(whitelist))):
             if permits_risk and not (basis[field].get("evidence_refs") or basis[field].get("rationale")):
@@ -208,7 +235,7 @@ class ResearchDossiers:
             """)
             yield db
 
-    def import_draft(self, symbol, markdown, *, version=None):
+    def import_draft(self, symbol, markdown, *, version=None, db=None, persist=True):
         metadata = _metadata(markdown)
         symbol = symbol.upper()
         version = str(metadata.get("version") or version or "").strip()
@@ -227,18 +254,19 @@ class ResearchDossiers:
             "imported_at": imported_at,
         }
         payload = json_text(draft)
-        with self._connect(write=True) as db:
+        with self._connect(write=True, db=db) as db:
             if "source_result_id" in metadata:
+                from roll.v3.research_result_store import SCHEMA, read_result
+                from roll.v3.storage import ensure_schema
+                ensure_schema(db, SCHEMA)
                 source_id = metadata["source_result_id"]
                 if not isinstance(source_id, str) or not source_id:
                     raise ValueError("草稿来源须提供研究结果标识")
-                source = db.execute(
-                    "SELECT target_type, target_id FROM research_result WHERE result_id=?",
-                    (source_id,),
-                ).fetchone() if db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE name='research_result'"
-                ).fetchone() else None
-                if not source or tuple(source) != ("stock", symbol):
+                try:
+                    result = read_result(db, source_id)
+                except ValueError as exc:
+                    raise ValueError("草稿来源须为该股的已交付研究结果") from exc
+                if (result["target_type"], result["target_id"]) != ("stock", symbol):
                     raise ValueError("草稿来源须为该股的已交付研究结果")
             # Each attempt reserves its ID as the dossier version before execution.
             tasks_exist = db.execute(
@@ -251,6 +279,8 @@ class ResearchDossiers:
                 raise ValueError(f"研究尝试持有的版本不可覆盖：{symbol} {version}")
             if "task_id" in metadata or "attempt_id" in metadata:
                 raise ValueError("研究任务及尝试来源由 Roll 登记")
+            if not persist:
+                return json.loads(payload)
             db.execute("""
                 INSERT INTO research_draft (symbol, version, imported_at, payload)
                 VALUES (?, ?, ?, ?)
@@ -265,8 +295,8 @@ class ResearchDossiers:
                        (draft["symbol"], draft["version"], draft["imported_at"], json_text(draft)))
         return draft
 
-    def draft(self, symbol, version=None, *, source_result_id=None):
-        with self._connect() as db:
+    def draft(self, symbol, version=None, *, source_result_id=None, db=None):
+        with self._connect(db=db) as db:
             row = db.execute("""
                 SELECT payload FROM research_draft
                 WHERE symbol = ? AND (? IS NULL OR version = ?)
@@ -275,19 +305,17 @@ class ResearchDossiers:
             """, (symbol.upper(), version, version, source_result_id, source_result_id)).fetchone()
         return json.loads(row["payload"]) if row else None
 
-    def publish(self, symbol, version, reviewer, *, effective_at=None, reviewed_markdown=None):
+    def publish(self, symbol, version, reviewer, *, effective_at=None, reviewed_markdown=None, db=None, draft=None):
         symbol = symbol.upper()
         reviewer = reviewer.strip()
         if not reviewer:
             raise ValueError("发布档案须指定确认人")
         effective_at = _timestamp(effective_at) if effective_at is not None else None
-        with self._connect(write=True) as db:
-            row = db.execute("""
-                SELECT payload FROM research_draft WHERE symbol = ? AND version = ?
-            """, (symbol, version)).fetchone()
-            if row is None:
+        with self._connect(write=True, db=db) as db:
+            if draft is None:
+                draft = self.draft(symbol, version, db=db)
+            if draft is None:
                 raise ValueError(f"无此研究草稿：{symbol} {version}")
-            draft = json.loads(row["payload"])
             if reviewed_markdown is not None and draft["markdown"] != reviewed_markdown:
                 raise ValueError("草稿已更改，请重新打开并核对后发布")
             row = db.execute("""
@@ -331,7 +359,7 @@ class ResearchDossiers:
             row = db.execute("""
                 SELECT payload, valid_until FROM research_version
                 WHERE symbol = ? AND published_at <= ? AND effective_at <= ?
-                ORDER BY effective_at DESC, published_at DESC, version DESC LIMIT 1
+                ORDER BY effective_at DESC, published_at DESC, rowid DESC LIMIT 1
             """, (symbol.upper(), cutoff, cutoff)).fetchone()
         return json.loads(row["payload"]) if row else None
 

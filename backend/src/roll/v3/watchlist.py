@@ -60,7 +60,8 @@ def _items(db):
         "SELECT symbol, name, sort_order, added_at FROM watchlist_item ORDER BY sort_order, added_at, symbol"
     ).fetchall()
     states = tracking_states(db)
-    return [{**dict(row), "tracking_mode": states.get(row["symbol"], {}).get("mode", "observe")} for row in rows]
+    return [{**dict(row), "tracking_mode": states.get(row["symbol"], {}).get("mode", "observe"),
+             "strategy_version": states.get(row["symbol"], {}).get("strategy_version")} for row in rows]
 
 
 def list_watchlist(data_dir):
@@ -92,11 +93,13 @@ def add_watchlist(data_dir, symbol, *, name=None):
 
 
 def remove_watchlist(data_dir, symbol):
+    from roll.v3.subjective_plans import end_subjective_tracking
     code = normalize_symbol(symbol)
     with database(data_dir, write=True) as db:
         _initialize(db)
         tracking_states(db)
         db.execute("INSERT OR REPLACE INTO watch_tracking VALUES (?, 'removed', NULL, NULL)", (code,))
+        end_subjective_tracking(db, code, utc_timestamp(None))
         db.execute("DELETE FROM watchlist_item WHERE symbol=?", (code,))
     return {"removed": code}
 
@@ -127,10 +130,8 @@ def set_tracking(data_dir, symbol, mode, strategy_version=None):
     if mode not in {"observe", "plan"}:
         raise ValueError("跟踪状态须为观察或方案跟踪")
     with database(data_dir, write=True) as db:
-        _initialize(db)
+        require_watched_symbol(db, code)
         tracking_states(db)
-        if not db.execute("SELECT 1 FROM watchlist_item WHERE symbol=?", (code,)).fetchone():
-            raise ValueError("请先加入观察池")
         dossier = None
         if mode == "plan":
             clock = utc_timestamp(None)
@@ -145,3 +146,9 @@ def set_tracking(data_dir, symbol, mode, strategy_version=None):
         db.execute("INSERT OR REPLACE INTO watch_tracking VALUES (?,?,?,?)",
                    (code, mode, strategy_version if dossier else None, dossier["version"] if dossier else None))
         return tracking_states(db)[code]
+
+
+def require_watched_symbol(db, symbol):
+    _initialize(db)
+    if not db.execute("SELECT 1 FROM watchlist_item WHERE symbol=?", (symbol,)).fetchone():
+        raise ValueError("请先加入观察池")

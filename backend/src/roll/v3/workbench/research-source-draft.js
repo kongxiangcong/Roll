@@ -1,4 +1,7 @@
 import { el } from "./market-view.js";
+import { dossierFields } from "./dossier-fields.js";
+import { termsEditor } from "./subjective-plan.js";
+import { researchContext, fieldComparison, impactComparison } from "./proposal-review.js";
 
 function field(name, input) {
   input.setAttribute("aria-label", name);
@@ -15,99 +18,162 @@ function localTime(value) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
-function markdownBody(markdown) {
-  return markdown?.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "") || "";
+function dossierEditor(base, changed) {
+  const version = el("input", { value: base.version });
+  const gate = choice(["unknown", "pass", "fail"], base.fundamental_gate);
+  const thesis = choice(["unknown", "watch", "intact", "broken"], base.thesis_status);
+  const expiry = el("input", { type: "datetime-local", value: localTime(base.valid_until) });
+  const strategies = jsonField(base.strategy_whitelist || []);
+  const triggers = jsonField(base.invalidation_triggers || []);
+  const basis = jsonField(base.constraint_basis || {});
+  const evidence = jsonField(base.evidence || []);
+  const body = el("textarea", { rows: 4 }, base.body || "");
+  body.addEventListener("input", changed);
+  const element = el("section", { class: "stack", "aria-label": "编辑研究档案" },
+    el("h4", {}, "研究档案"), el("div", { class: "form-grid", oninput: changed }, field("版本", version), field("基本面门禁", gate),
+      field("投资逻辑状态", thesis), field("有效期截止", expiry)), dossierFields({ strategies, triggers, basis, evidence }, changed),
+    field("档案正文", body));
+  function read() {
+    const items = JSON.parse(evidence.value);
+    return { ...base, version: version.value.trim(), body: body.value, fundamental_gate: gate.value,
+      thesis_status: thesis.value, valid_until: expiry.value ? new Date(expiry.value).toISOString() : null,
+      strategy_whitelist: JSON.parse(strategies.value), invalidation_triggers: JSON.parse(triggers.value),
+      constraint_basis: JSON.parse(basis.value), evidence: items, evidence_refs: items.map(e => e.id) };
+  }
+  return { element, read };
 }
 
-export function sourceDraft(api, symbol, sourceId) {
-  const path = "/api/research/" + encodeURIComponent(symbol);
+export function sourceDraft(api, symbol, sourceId, book = "real") {
   const editor = el("section", { class: "stack" });
   const message = el("p", { role: "status" });
   const open = button("据此起草/更新交易档案约束", edit);
   const root = el("div", { class: "source-draft stack" }, open, editor, message);
-
-  async function edit() {
-    const id = sourceId();
-    if (!id) return;
-    open.disabled = true;
-    message.textContent = "";
-    try {
-      const [result, saved, published] = await Promise.all([
-        api("/api/research/results", { params: { result_id: id } }),
-        api(path + "/drafts", { params: { source_result_id: id } }), api(path + "/dossiers")]);
-      if (!root.isConnected || id !== sourceId()) return;
-      open.hidden = true;
-      form(result, saved, published);
-    } catch (err) { message.textContent = err.message; }
-    finally { open.disabled = false; }
-  }
-
+  let generation = 0;
+  let timer;
   function close() {
+    generation++;
+    clearTimeout(timer);
     open.hidden = false;
+    open.disabled = false;
     editor.replaceChildren();
     message.textContent = "";
   }
 
-  function form(result, saved, published) {
-    const base = saved || published || {};
-    const inherited = { ...base };
-    for (const key of ["symbol", "version", "markdown", "task_id", "attempt_id", "imported_at", "review_status",
-      "reviewer", "published_at", "effective_at"]) delete inherited[key];
-    const sourceAsOf = result.public_input.snapshot.as_of;
-    const asOf = base.as_of && new Date(base.as_of) > new Date(sourceAsOf) ? base.as_of : sourceAsOf;
-    const version = el("input", { required: true, value: saved?.version || result.result_id });
-    const gate = choice(["unknown", "pass", "fail"], base.fundamental_gate || "unknown");
-    const thesis = choice(["unknown", "watch", "intact", "broken"], base.thesis_status || "unknown");
-    const expiry = el("input", { required: true, type: "datetime-local", value: localTime(base.valid_until) });
-    const strategies = jsonField(base.strategy_whitelist || []);
-    const triggers = jsonField(base.invalidation_triggers || []);
-    const basis = jsonField(base.constraint_basis || {});
-    const available = new Map((base.evidence || []).map(item => [item.id, item]));
-    for (const item of result.public_input.materials) {
-      if (item.url || item.document_id) available.set(item.id, Object.fromEntries(
-        ["id","source","title","locator","url","document_id","received_at","disclosed_at"].filter(key => item[key])
-          .map(key => [key, item[key]])));
-    }
-    const evidence = jsonField([...available.values()]);
-    const body = el("textarea", { rows: 4 }, markdownBody(base.markdown) || result.payload.headline);
-    const publish = el("div", { class: "stack" });
-    const submit = el("button", { type: "submit", class: "btn btn-primary btn-sm" }, "保存草稿");
-    function review(draft) {
-      const reviewer = el("input", { required: true });
-      const confirm = el("button", { type: "submit", class: "btn btn-primary btn-sm" }, "确认发布");
-      publish.replaceChildren(el("form", { class: "inline-add", onsubmit: async event => {
-        event.preventDefault();
-        confirm.disabled = true;
+  async function edit() {
+    const id = sourceId();
+    if (!id) return;
+    const ticket = ++generation;
+    const live = () => root.isConnected && generation === ticket && sourceId() === id;
+    const path = "/api/research/" + encodeURIComponent(symbol) + "/proposals/" + encodeURIComponent(id);
+    const call = (suffix = "", method = "GET", body, params = {}) =>
+      api(path + suffix, { method, body, params: { book_id: book, ...params } });
+    open.disabled = true;
+    message.textContent = "";
+    try {
+      const view = await call();
+      if (!live()) return;
+      open.hidden = true;
+      draw(view);
+    } catch (err) { if (live()) message.textContent = err.message; }
+    finally { if (live()) open.disabled = false; }
+
+    function draw(view, display = view) {
+      clearTimeout(timer);
+      const fields = el("div", {}, fieldComparison(view.fields, apply));
+      function apply(group, key, value) {
+        const edits = values();
+        if (value == null) delete edits[group][key];
+        else edits[group][key] = value;
+        draw(view, edits);
+      }
+      const trial = el("div", { role: "region", "aria-label": "持仓影响试算" });
+      const approvals = el("div", { class: "actions" });
+      let revision = 0;
+      let compareGenerated = false;
+      const edited = new Set(["dossier", "subjective"].filter(group => display[group] !== view[group]));
+      function change(group) {
+        compareGenerated = false;
+        edited.add(group);
+        revision++;
+        updateApprovals();
+        clearTimeout(timer);
+        timer = setTimeout(refreshTrial, 250);
+      }
+      const dossier = dossierEditor(display.dossier, () => change("dossier"));
+      const subject = termsEditor(display.subjective, view.inputs.strategy_versions || [], () => change("subjective"));
+      const values = () => ({ dossier: dossier.read(), subjective: subject.read() });
+      const visible = () => live() && trial.isConnected;
+      async function refreshTrial() {
+        const req = ++revision;
         try {
-          await api(path + "/dossiers", { method: "POST", body: { version: draft.version, reviewer: reviewer.value.trim(), reviewed_markdown: draft.markdown } });
-          close();
-          message.textContent = "已发布新版本研究档案 · " + draft.version;
-        } catch (err) { message.textContent = err.message; }
-        finally { confirm.disabled = false; }
-      } }, field("确认人", reviewer), confirm));
-    }
-    editor.replaceChildren(el("h3", {}, "交易档案约束草稿"),
-      el("p", {}, symbol + " · 来源 " + result.result_id + " · " + result.payload.headline),
-      el("form", { class: "form-grid", oninput: () => publish.replaceChildren(), onsubmit: async event => {
-        event.preventDefault();
-        submit.disabled = true;
+          const result = await call("/preview", "POST", values(), { as_of: view.inputs.as_of });
+          if (!visible() || req !== revision) return;
+          trial.replaceChildren(impactComparison(result));
+          if (result.fields && !compareGenerated) fields.replaceChildren(fieldComparison(result.fields, apply));
+        } catch (err) { if (visible() && req === revision) trial.textContent = err.message; }
+      }
+      async function mutate(fn, success, group) {
         try {
-          const items = JSON.parse(evidence.value);
-          const metadata = { ...inherited, source_result_id: result.result_id, as_of: asOf,
-            valid_until: new Date(expiry.value).toISOString(), fundamental_gate: gate.value, thesis_status: thesis.value,
-            strategy_whitelist: JSON.parse(strategies.value), invalidation_triggers: JSON.parse(triggers.value),
-            constraint_basis: JSON.parse(basis.value), evidence: items, evidence_refs: items.map(e => e.id) };
-          const draft = await api(path + "/drafts", { method: "POST", body: { version: version.value.trim(),
-            markdown: "---\n" + JSON.stringify(metadata) + "\n---\n" + body.value } });
-          message.textContent = "草稿已保存 · " + draft.version;
-          review(draft);
-        } catch (err) { message.textContent = err.message; }
-        finally { submit.disabled = false; }
-      } }, field("版本", version), field("基本面门禁", gate), field("投资逻辑状态", thesis), field("有效期截止", expiry),
-      field("策略白名单", strategies), field("证伪触发条件", triggers), field("约束依据", basis),
-      field("引用证据", evidence), field("档案正文", body), el("div", { class: "actions" }, submit, button("退出草稿", close))),
-      publish);
-    if (saved) review(saved);
+          const kept = group === "dossier" && edited.has("subjective") ? subject.read()
+            : group === "subjective" && edited.has("dossier") ? dossier.read() : null;
+          const result = await fn();
+          if (!visible()) return;
+          if (result) {
+            const other = group === "dossier" ? "subjective" : "dossier";
+            draw(result, kept ? { ...result, [other]: kept } : result);
+          } else close();
+          message.textContent = success;
+        } catch (err) {
+          if (!visible()) return;
+          message.textContent = err.message;
+          if (err.message.includes("基线")) {
+            const newer = await call();
+            if (visible()) draw(newer, values());
+          }
+        }
+      }
+      function save(group) {
+        return mutate(() => call("/save", "POST", { group, baseline: view.baseline,
+          value: group === "both" ? values() : values()[group] }), "草稿已保存", group);
+      }
+      function discard(group) {
+        return mutate(() => call("", "DELETE", undefined, { group }), "已放弃单组草稿", group);
+      }
+      function updateApprovals() {
+        approvals.replaceChildren();
+        for (const [group, label, name] of [["dossier", "确认人", "确认发布"], ["subjective", "预案确认人", "确认预案生效"]]) {
+          const receipt = view.receipts[group];
+          if (receipt) approvals.append(el("p", {}, `${group === "dossier" ? "档案发布" : "预案确认"}回执 · ${receipt.version} · ${receipt.confirmed_by} · 前版 ${receipt.previous_version || "首版"} · 来源 ${receipt.source_result_id}`));
+          if (!view.reviews[group] || edited.has(group)) continue;
+          const reviewer = el("input", {});
+          const accept = button(name, async () => {
+            await mutate(() => call("/confirm", "POST", { group, review: view.reviews[group], baseline: view.baseline,
+              confirmed_by: reviewer.value.trim() }), group === "dossier" ? "已发布新版本研究档案" : "已确认主观预案", group);
+            if (live()) open.hidden = false;
+          });
+          approvals.append(field(label, reviewer), accept, button(group === "dossier" ? "放弃档案草稿" : "放弃预案草稿", () => discard(group)));
+        }
+      }
+      const generated = button("比对重新生成的建议", async () => {
+        try {
+          compareGenerated = true;
+          const changes = await call("/regenerate", "POST", values());
+          if (!visible() || !compareGenerated) return;
+          fields.replaceChildren(el("h4", {}, "人工编辑与重新生成的建议"), fieldComparison(changes, apply));
+        } catch (err) { if (visible()) message.textContent = err.message; }
+      });
+      updateApprovals();
+      editor.replaceChildren(el("h3", {}, "交易档案与预案草稿"),
+        el("p", {}, symbol + " · 来源 " + id), researchContext(view), fields, generated,
+        dossier.element, el("h4", {}, "主观预案"), subject.element,
+        el("h4", {}, "持仓影响试算"), trial,
+        el("div", { class: "actions" }, button("刷新试算", refreshTrial), button("保存草稿", () => save("both")),
+          button("只保存档案草稿", () => save("dossier")), button("只保存预案草稿", () => save("subjective")),
+          button("退出草稿", close), button("放弃本次提案", () =>
+            mutate(async () => { await call("", "DELETE"); return null; }, "已放弃本次提案"))),
+        approvals);
+      refreshTrial();
+    }
   }
   return { root, close };
 }

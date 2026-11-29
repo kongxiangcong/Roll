@@ -86,3 +86,34 @@ def test_only_explicit_publication_changes_the_official_dossier(tmp_path, clock)
         assert after["plans"] == before["plans"]
         assert after["preview"] != before["preview"]
         assert executor.calls == 1
+
+
+def test_research_proposal_reopens_edited_terms_and_can_discard_them(tmp_path, clock):
+    _seed_trend(tmp_path, "real")
+    original = publish(tmp_path, "baseline", "intact", extra="stop_price: 9")
+    with workbench_browser(create_app(tmp_path, scenario_executor=OfflineExecutor())) as (page, api):
+        result = submit(api, target_id=SYMBOL, as_of=CUTOFF)
+        page.goto("http://roll.test/#market/watchlist/" + SYMBOL)
+        card = page.get_by_role("region", name="个股研究结果")
+        open_draft = card.get_by_role("button", name="据此起草/更新交易档案约束")
+        open_draft.click()
+        expect(card.get_by_role("region", name="逐字段建议")).to_contain_text("投资逻辑状态", timeout=3000)
+        expect(card.get_by_role("region", name="市场环境简报")).to_contain_text("短期")
+        expect(card).to_contain_text(result)
+        card.get_by_label("总股数上限").fill("500")
+        card.get_by_role("button", name="比对重新生成的建议").click()
+        expect(card.get_by_role("region", name="逐字段建议")).to_contain_text("总股数上限 · 移除")
+        expect(card.get_by_label("总股数上限")).to_have_value("500")
+        card.get_by_role("button", name="保存草稿", exact=True).click()
+        expect(card).to_contain_text("草稿已保存")
+        page.reload()
+        open_draft.click()
+        expect(card.get_by_label("总股数上限")).to_have_value("500")
+        expect(card.get_by_role("region", name="持仓影响试算")).to_be_visible()
+        card.get_by_role("button", name="放弃本次提案").click()
+        expect(card).to_contain_text("已放弃")
+        open_draft.click()
+        expect(card.get_by_label("总股数上限")).to_have_value("")
+        assert api.get(f"/api/research/{SYMBOL}/dossiers").json()["version"] == original["version"]
+        assert not api.get(f"/api/account/real/subjective-plans/{SYMBOL}").json()["current"]
+        assert not api.get("/api/plans").json()

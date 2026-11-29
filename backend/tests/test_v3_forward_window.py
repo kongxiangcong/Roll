@@ -234,3 +234,20 @@ def test_strategy_forward_result_requires_the_signed_version_and_due_shadow_resu
     assert evaluated["forward_review"]["signoff_id"] == signoff["signoff_id"]
     assert evaluated == run((*verdict, "--at", recorded_at), data_dir=tmp_path)
     assert run(("strategy", "admit", version, "--at", recorded_at), data_dir=tmp_path)["production_eligible"]
+
+    bank = "600036.SH"
+    bank_version = run(("strategy", "freeze", "--symbol", bank, "--at", accepted_at,
+                        "--acceptance-end", "2026-09-30"), data_dir=tmp_path)["strategy"]["version"]
+    bank_snapshot = run(("market", "freeze", bank, "--start", "2020-01-02", "--end", "2026-09-30",
+                         "--series", "daily_bar", "--series", "adjustment_factor", "--as-of", accepted_at),
+                        data_dir=tmp_path)
+    run(("strategy", "open-acceptance", bank_version, bank_snapshot["snapshot_id"], "bank-history",
+         "--at", accepted_at), data_dir=tmp_path)
+    StrategyRegistry(tmp_path).record_historical_result(
+        bank_version, run_id="bank-history", verdict="pass", evidence_ref="bank-report", recorded_at=accepted_at,
+    )
+    with pytest.raises(ValueError, match="未登记该策略版本"):
+        run(("strategy", "forward-result", bank_version, signoff["signoff_id"], "pass", "--at", recorded_at),
+            data_dir=tmp_path)
+    with pytest.raises(ValueError, match="前向"):
+        run(("strategy", "admit", bank_version, "--at", recorded_at), data_dir=tmp_path)

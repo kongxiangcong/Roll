@@ -499,7 +499,8 @@ def test_symbol_research_to_confirmed_registration_and_next_session_fill(tmp_pat
     def synthetic_research(manifest):
         result = offline(manifest)
         draft = result["draft"]
-        draft.update(fundamental_gate="pass", thesis_status="intact", strategy_whitelist=[strategy],
+        draft.update(fundamental_gate="pass" if manifest["materials"] else "unknown",
+                     thesis_status="intact", strategy_whitelist=[strategy],
                      constraint_basis={field: {"evidence_refs": draft["evidence_refs"]}
                                        for field in ("fundamental_gate", "thesis_status", "strategy_whitelist")})
         return result
@@ -509,9 +510,16 @@ def test_symbol_research_to_confirmed_registration_and_next_session_fill(tmp_pat
     def invoke(*args):
         return run(args, data_dir=tmp_path)
 
-    other = invoke("research", "task", "run", second, "--executor", "offline")
+    from test_v3_research_tasks import material_file
+
+    def run_research(symbol):
+        report = material_file(tmp_path, symbol + "-经营公告", excerpt="本季经营活动现金流量净额为正，未触及预设风险条件。",
+                               received_at=clock)
+        return invoke("research", "task", "run", symbol, "--executor", "offline", "--material", report)
+
+    other = run_research(second)
     invoke("research", "publish", second, other["draft_version"], "--reviewer", "模拟研究者")
-    attempt = invoke("research", "task", "run", SYMBOL, "--executor", "offline")
+    attempt = run_research(SYMBOL)
     published = invoke("research", "publish", SYMBOL, attempt["draft_version"], "--reviewer", "模拟研究者")
     preview, = invoke("plan", "--compare", "--symbol", SYMBOL)["plans"]
     assert preview["dossier_version"] == published["version"]

@@ -1,3 +1,6 @@
+import { subjectivePlanPanel } from "./subjective-plan.js";
+import { trackingControls } from "./strategy-tracking.js";
+import { cashBreakdown } from "./account-budget.js";
 import { reasonLabel, revisionCard } from "./plan-revision.js";
 import { el, marketMasterDetail, marketTable } from "./market-view.js";
 import { marketBrief } from "./market-brief.js";
@@ -155,6 +158,7 @@ function openAccountDrawer(acct) {
       kpi("持仓市值", money(acct.holdings_value)),
       kpi("在途权益", money(acct.receivables_value)),
     ),
+    cashBreakdown(acct),
     acct.risk_budget ? el("div", { class: "stack" },
       el("div", { class: "strip-label" }, "风险预算"),
       el("div", { class: "kpi-grid-2" },
@@ -456,8 +460,8 @@ async function renderMarketWatchlist({ tradeDate, bookId, themeState, refresh })
           el("span", { class: thesisPillClass(d.thesis_status) }, `逻辑 · ${label(d.thesis_status)}`),
         ),
       ),
-      existingCard?.dataset.route === location.hash && existingCard.dataset.symbol === selected.symbol
-        ? existingCard : stockCard(api, selected.symbol),
+      existingCard?.dataset.route === location.hash && existingCard.dataset.symbol === selected.symbol && existingCard.dataset.book === bookId
+        ? existingCard : stockCard(api, selected.symbol, null, bookId),
       el("div", { class: "strip" },
         el("div", { class: "strip-label" }, m.trade_date ? `量价关系 · ${m.trade_date}` : "量价关系"),
         el("div", { class: "kpi-grid" },
@@ -628,7 +632,7 @@ async function renderRegisteredPlan(id, symbol, bookId) {
         el("button", { class: "btn btn-sm", onclick: async () => {
           try {
             const plan = await api("/api/plans/" + encodeURIComponent(fill.plan_id));
-            terms.replaceChildren(revisionCard(plan.revision_comparison));
+            terms.replaceChildren(revisionCard(plan.revision_comparison, api, plan.followup_research));
           } catch (err) { terms.textContent = err.message; }
         } }, "查看下单时的计划"), terms));
     }
@@ -644,36 +648,6 @@ async function renderRegisteredPlan(id, symbol, bookId) {
 
     body.replaceChildren(el("div", { class: "empty-state" }, err.message));
   }
-}
-
-async function planCandidate(book, symbol) {
-  const { plans } = await api("/api/plans/compare", { method: "POST", body: { book_id: book, symbols: [symbol] } });
-  const plan = plans.find(p => p.symbol === symbol);
-  const strategy = plan?.candidates.find(c => !c.applicability_reasons.length && !c.simulation_only);
-  return strategy ? { plan, strategy } : null;
-}
-
-function trackingButton(watchlist, book, symbol) {
-  const stock = watchlist.find(item => item.symbol === symbol);
-  const tracked = stock?.tracking_mode === "plan";
-  return el("button", { class: "btn btn-sm", onclick: async () => {
-    try {
-      let strategyVersion;
-      if (tracked) {
-        if (!confirm("退回观察将停止每日预案与常规风控复核，待执行退出及未决委托由账户承接。")) return;
-      } else {
-        const candidate = await planCandidate(book, symbol);
-        if (!candidate) throw Error("尚无适用且已准入的预案");
-        const { plan, strategy } = candidate;
-        strategyVersion = strategy.strategy_version;
-        if (!confirm(`关联策略 ${strategyVersion}？触发 ${strategy.signal ?? "待触发"}，风险 ${plan.comparison.risk.gap || plan.comparison.risk.loss}，历史验收 ${strategy.acceptance_run_id || "缺口"}。`)) return;
-        if (!stock) await api("/api/watchlist", { method: "POST", body: { symbol } });
-      }
-      await api(`/api/watchlist/${symbol}/tracking`, { method: "PUT",
-        body: { mode: tracked ? "observe" : "plan", strategy_version: strategyVersion } });
-      render();
-    } catch (err) { showToast(err.message, true); }
-  } }, tracked ? "退回观察" : "预览并关联方案跟踪");
 }
 
 async function renderDecision() {
@@ -764,7 +738,7 @@ async function renderDecision() {
         form.scrollIntoView({ block: "nearest" });
       } }, "手动退出规划")) : null,
     accountEntry(api, bookId, state.symbol, showToast, activePlan || {}),
-    trackingButton(watchlist, bookId, state.symbol),
+    trackingControls({ api, watchlist, book: bookId, symbol: state.symbol, strategies, refresh: render, notify: showToast }),
   );
 
   // Right Card: Execution & Review + Followup Launch
@@ -836,14 +810,16 @@ async function renderDecision() {
             },
           }, "发起跟进研究"),
         ),
-        stockCard(api, f.symbol, f.followup_id),
+        stockCard(api, f.symbol, f.followup_id, bookId),
       ))),
-    ) : stockCard(api, state.symbol),
+    ) : stockCard(api, state.symbol, null, bookId),
   );
 
   app.replaceChildren(
     el("div", { class: "view-bar" }, symbolBar(watchlist, "decision")),
     el("div", { class: "grid-split" }, planCard, reviewCard),
+    ...(watchlist.some(item => item.symbol === state.symbol)
+      ? [subjectivePlanPanel({ api, book: bookId, symbol: state.symbol, strategies })] : []),
     decisionFlow({ api, book: bookId, symbol: state.symbol, watchlist, notify: showToast,
                    registrationId: latestReview?.actual_book_id === bookId ? latestReview.registration_id : null }),
   );
@@ -866,21 +842,17 @@ async function renderLab() {
   if (hash.split("/")[2] === "stock") {
     const { symbol, bookId } = state;
     const actions = el("div", { class: "actions" });
-    app.replaceChildren(el("h2", {}, symbol), stockCard(api, symbol), actions);
+    app.replaceChildren(el("h2", {}, symbol), stockCard(api, symbol, null, bookId), actions);
     const [watchlist, strategies] = await Promise.all([api("/api/watchlist"), api(`/api/strategies/${symbol}`)]);
-    const tracked = watchlist.some(item => item.symbol === symbol && item.tracking_mode === "plan");
-    try {
-      if (tracked || (strategies.some(s => s.production_eligible) && await planCandidate(bookId, symbol))) {
-        actions.append(trackingButton(watchlist, bookId, symbol));
-      }
-    } catch (err) { actions.textContent = err.message; }
+    if (location.hash !== hash || state.bookId !== bookId) return;
+    actions.append(trackingControls({ api, watchlist, book: bookId, symbol, strategies, refresh: render, notify: showToast }));
     return;
   }
   const [watchlist, dossier, tasks, devTasks, strategies, experiments] = await Promise.all([
     api("/api/watchlist"),
     api(`/api/research/${encodeURIComponent(state.symbol)}/dossiers`).catch(() => null),
     api("/api/research/tasks", { params: { symbol: state.symbol, kind: "dossier" } }),
-    api("/api/research/tasks", { params: { kind: "development_experiment" } }),
+    api("/api/research/tasks", { params: { symbol: state.symbol, kind: "development_experiment" } }),
     api(`/api/strategies/${encodeURIComponent(state.symbol)}`),
     api("/api/experiments", { params: { symbol: state.symbol } }),
   ]);
@@ -1126,7 +1098,7 @@ async function buildExperimentTab(devTasks, strategies, experiments) {
         type: "button", class: "btn btn-primary btn-sm",
         onclick: async () => {
           try {
-            const res = await api("/api/development/tasks", { method: "POST", body: {} });
+            const res = await api("/api/development/tasks", { method: "POST", body: { symbol: state.symbol } });
             state.selectedDevTaskId = res.task_id;
             showToast("已发起 E0/E1 对照实验");
             renderLab();

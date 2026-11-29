@@ -12,15 +12,16 @@ from tempfile import TemporaryDirectory
 from roll.market.calendar import LAST_NOTICE_DAY, is_session
 from roll.market.rules import next_trading_day
 from roll.v3.account import AccountLedger, PositionLot
-from roll.v3.decision import DECISION_RULES_VERSION, DecisionData, DecisionRules, SecurityInput, decide
+from roll.v3.decision import LEGACY_DECISION_RULES_VERSION, DecisionData, DecisionRules, SecurityInput, decide
 from roll.v3.entitlements import CompanyAction, SIMULATION_BASIS, settle_entitlements, value_account
 from roll.v3.execution import EXECUTION_RULES_VERSION, ExecutionIntent, ExecutionRules, OpeningQuote, execute
 from roll.v3.market import (
     RECONSTRUCTED_RESEARCH, STRICT_HISTORICAL_AS_OF, get_snapshot, read_snapshot, snapshot_windows, utc_timestamp,
 )
 from roll.v3.market_research import DEFAULT_BENCHMARK
+from roll.v3.plan_replay import legacy_plan_payload
 from roll.v3.storage import database, ensure_schema, json_text, session_time, sessions
-from roll.v3.strategy import StrategyRegistry, replay_frozen_signals, replay_signals
+from roll.v3.strategy import StrategyRegistry, replay_frozen_signals, replay_signals, require_strategy_snapshot
 
 
 EXPERIMENT_VERSION = "continuous-trend-experiment-v1"
@@ -106,7 +107,7 @@ def _configuration(entry, snapshot, initial, replay, research_ref):
         "replay_only": replay, "research_ref": research_ref,
         "initial": _initial_configuration(protocol, symbol, initial),
         "rules": {
-            "decision": DECISION_RULES_VERSION, "execution": EXECUTION_RULES_VERSION,
+            "decision": LEGACY_DECISION_RULES_VERSION, "execution": EXECUTION_RULES_VERSION,
             "execution_parameters": asdict(execution), "accounting_basis": SIMULATION_BASIS,
             "price_only_simulation": True, "research_dossiers": [], "external_reservations": [],
             "decision_cutoff": "15:05 Asia/Shanghai", "execution_cutoff": "09:30 Asia/Shanghai",
@@ -156,6 +157,7 @@ def run_experiment(data_dir, version, snapshot_id, *, run_id=None, at=None, init
         raise ValueError("找不到冻结策略版本或行情数据快照")
     if snapshot["as_of"] > frozen_at:
         raise ValueError("实验登记时点早于数据快照")
+    require_strategy_snapshot(entry["strategy"], snapshot)
     configuration = json.loads(json_text(_configuration(entry, snapshot, initial, replay, research_ref)))
     run_id = run_id or f"experiment-{_digest(configuration)[:24]}"
     registered = _reserve_run(data_dir, run_id, configuration, frozen_at)
@@ -494,7 +496,7 @@ def _decision(book, account, configuration, rules, signal, as_of, session, close
         if plan.reasons["P4"] == ["TARGET_ALREADY_MET"] or (plan.quantity == 0 and at_limit):
             book.configured = True
     plan_id = f"{book.book_id}:{as_of.date()}"
-    return {**plan.as_dict(), "plan_id": plan_id}, plan.execution_intent(plan_id)
+    return {**legacy_plan_payload(plan), "plan_id": plan_id}, plan.execution_intent(plan_id)
 
 
 def _observation(row):

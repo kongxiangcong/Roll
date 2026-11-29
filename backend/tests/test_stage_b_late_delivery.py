@@ -67,19 +67,21 @@ def test_fill_opens_order_time_terms_after_late_publication(tmp_path, clock):
         expect(item).to_contain_text(result_id)
         item.get_by_role("button", name="据此起草/更新交易档案约束").click()
         item.get_by_label("版本", exact=True).fill("post-fill")
-        item.get_by_label("有效期截止").fill("2027-01-15T15:00")
+        item.get_by_label("有效期截止", exact=True).fill("2027-01-15T15:00")
         item.get_by_role("button", name="保存草稿").click()
         expect(item).to_contain_text("草稿已保存")
         assert client.get(f"/api/research/{SYMBOL}/dossiers").json()["version"] == "entry"
-        item.get_by_label("确认人").fill("值班研究员")
+        item.get_by_label("确认人", exact=True).fill("值班研究员")
         item.get_by_role("button", name="确认发布").click()
         expect(item).to_contain_text("已发布新版本")
         page.get_by_role("button", name="研究发布后重核").click()
         revision = page.get_by_role("region", name="已落账修订")
-        expect(revision).to_contain_text("post-fill")
+        expect(revision).to_contain_text(original["plan_id"])
+        linked = page.get_by_role("region", name="成交后关联研究")
+        expect(linked).to_contain_text("post-fill")
         new, = client.get("/api/plans").json()
-        assert new["plan_id"] != original["plan_id"]
-        assert new["revision_comparison"]["current"]["source_result_id"] == result_id
+        assert new["plan_id"] == original["plan_id"]
+        assert new["revision_comparison"] == original["revision_comparison"]
         page.reload()
         trade = page.get_by_role("region", name="成交 JX-FILL")
         trade.get_by_role("button", name="查看下单时的计划").click()
@@ -89,5 +91,8 @@ def test_fill_opens_order_time_terms_after_late_publication(tmp_path, clock):
         expect(historical).to_contain_text("2026-12-19T16:00:00.000000+00:00")
         expect(historical.get_by_role("row", name="股数").get_by_role("cell").last).to_have_text("100")
         expect(historical).not_to_contain_text("post-fill")
-        assert client.get(f"/api/plans/{fill['plan_id']}").json() == original
+        ledger = client.get(f"/api/plans/{fill['plan_id']}").json()
+        followup, = ledger.pop("followup_research")
+        assert followup["source_result_id"] == result_id and followup["dossier_version"] == "post-fill"
+        assert ledger == original
         assert client.get(review_url).json()["plans"][0]["actual"]["fills"] == [fill]

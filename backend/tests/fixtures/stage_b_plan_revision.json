@@ -1,0 +1,299 @@
+{
+  "plan_id": "a56a1f6b2a7e19ce325b90ea41f1c654905b50991b0f1d1e2f7fcfbf8a106489",
+  "book_id": "shadow-trend",
+  "symbol": "600362.SH",
+  "session": "2026-11-30",
+  "revision": 1,
+  "as_of": "2026-11-27T08:00:00.000000+00:00",
+  "published_at": "2026-11-27T08:00:00.000000+00:00",
+  "valid_until": "2026-11-30T07:00:00.000000+00:00",
+  "replaces_plan_id": null,
+  "input_hash": "bf0977a2ecb88b489322561f761eea0d25a9b1189c8b337e7b92b0f6ec707c34",
+  "payload": {
+    "account_constraints": {
+      "account_value": "2200",
+      "broker_available_cash": "2200",
+      "budget_expires_at": null,
+      "cash": "2200",
+      "cash_available_to_allocate": "2200",
+      "cash_reserve": "0",
+      "existing_position_value": null,
+      "existing_reservations_net_of_broker": "0",
+      "funds_needed_at": null,
+      "max_industry_exposure": "1",
+      "max_symbol_exposure": "1",
+      "max_total_exposure": "1",
+      "pause_conditions": [],
+      "symbol_value_limit": "2200",
+      "total_reserved_and_position_value": "0",
+      "unpriced_holdings": [],
+      "value_available_to_allocate": "2200"
+    },
+    "account_known_at": "2026-11-27T08:00:00.000000+00:00",
+    "account_snapshot_id": "109a3a1a06af3d9f9e80c57500022de3612b64b390a23f659c1eb6fcda884ef1",
+    "action": "BUY",
+    "allowed_directions": [
+      "BUY"
+    ],
+    "as_of": "2026-11-27T08:00:00.000000+00:00",
+    "book_id": "shadow-trend",
+    "budget_id": "fixture-budget",
+    "cancel_conditions": [
+      "SUPERSEDED",
+      "SESSION_EXPIRED",
+      "PRESET_RISK_PAUSE"
+    ],
+    "candidates": [
+      {
+        "acceptance_run_id": null,
+        "applicability_reasons": [],
+        "entry_rule": "连续预热完成后，短均线严格高于长均线时目标为共同风险预算允许的最大配置。",
+        "evidence_ref": null,
+        "exit_rule": "短均线不高于长均线时目标为零。缺项、停牌或预热不足时无目标；已有持仓按账户风险规则处理。",
+        "family": "daily-trend",
+        "priority": 100,
+        "protocol_version": "protocol-bd1d2b539257d6ed",
+        "publication": null,
+        "registry_status": "frozen",
+        "risk": "不做空、不使用杠杆，服从共同账户现金、仓位、合规执行与其他已发布风险限制。",
+        "selected": true,
+        "selection_reasons": [
+          "BUY_WITHIN_SHARED_LIMITS"
+        ],
+        "signal": "long",
+        "signal_missing": [],
+        "signal_status": "ready",
+        "simulation_only": true,
+        "strategy_version": "daily-trend-a26c0bb47ea27eb7",
+        "target_fraction": "1"
+      }
+    ],
+    "cash_reserved": "1105.01",
+    "changes": {
+      "account_snapshot_id": {
+        "current": "109a3a1a06af3d9f9e80c57500022de3612b64b390a23f659c1eb6fcda884ef1",
+        "previous": null
+      },
+      "action": {
+        "current": "BUY",
+        "previous": null
+      },
+      "cash_reserved": {
+        "current": "1105.01",
+        "previous": null
+      },
+      "confirmation_status": {
+        "current": "PREVIEW",
+        "previous": null
+      },
+      "quantity": {
+        "current": 100,
+        "previous": null
+      }
+    },
+    "comparison": {
+      "account": {
+        "cash_reserved": "1105.01",
+        "industry_headroom": null,
+        "industry_value_after": null,
+        "industry_weight_after": null,
+        "initial_cash": "2200",
+        "quantity": 100,
+        "symbol_headroom": "1100",
+        "symbol_value_after": "1100",
+        "symbol_weight_after": "0.5"
+      },
+      "blocking_reasons": [],
+      "confirmable": true,
+      "evidence": {
+        "data_date": "2026-11-27",
+        "followups": [],
+        "market_gap": null,
+        "research": {
+          "status": "missing"
+        },
+        "validation": [
+          {
+            "coverage_gap": [
+              "历史独立验收",
+              "历史成交统计",
+              "前向样本"
+            ],
+            "forward": null,
+            "historical": {
+              "exposures": [],
+              "independent_run": null,
+              "new_independent_run_allowed": true,
+              "window": {
+                "end": "2026-11-25",
+                "start": "2024-01-02"
+              }
+            },
+            "historical_sample": null,
+            "scope": {
+              "frequency": "daily",
+              "side": "long_only",
+              "symbols": [
+                "600362.SH"
+              ]
+            },
+            "strategy_version": "daily-trend-a26c0bb47ea27eb7"
+          }
+        ]
+      },
+      "holding_exits": [],
+      "risk": {
+        "daily_return_samples": 1,
+        "gap": "缺止损价，合并持仓止损损失未知",
+        "loss": null,
+        "loss_to_nav": null,
+        "mean_absolute_daily_return": "0.1",
+        "stop_distance_ratio": null,
+        "stop_price": null
+      },
+      "terms": {
+        "entry_rule": "连续预热完成后，短均线严格高于长均线时目标为共同风险预算允许的最大配置。",
+        "exit": "短均线不高于长均线时目标为零。缺项、停牌或预热不足时无目标；已有持仓按账户风险规则处理。",
+        "invalidation": [],
+        "price_range": null,
+        "reference_price": "11",
+        "strategy_version": "daily-trend-a26c0bb47ea27eb7",
+        "trigger": "long",
+        "valid_until": "2026-11-30T07:00:00.000000+00:00"
+      }
+    },
+    "confirmation_status": "PREVIEW",
+    "current_quantity": 0,
+    "decision_rules_version": "after-close-p0-p4-v1",
+    "dossier_version": null,
+    "effective_at": "2026-11-27T08:00:00.000000+00:00",
+    "estimated_fees": "5.01",
+    "execution_conditions": [
+      "TARGET_SESSION_OPEN",
+      "CONFIRM_TRADING_STATUS_PRICE_BANDS_AND_SELLABLE_SHARES",
+      "LIMIT_TO_ORDER_SHARES_AND_RESERVED_CASH"
+    ],
+    "execution_parameters": {
+      "commission_rate": "0.0003",
+      "lot_size": 1,
+      "minimum_commission": "5",
+      "slippage_rate": "0.0005"
+    },
+    "execution_rules_version": "a-share-next-open-v1",
+    "execution_window": {
+      "end": "2026-11-30T01:30:00.000000+00:00",
+      "start": "2026-11-30T01:30:00.000000+00:00"
+    },
+    "exit_conditions": [
+      "PUBLISHED_INVALIDATION",
+      "ACCOUNT_RISK_LIMIT",
+      "FROZEN_STRATEGY_EXIT_SIGNAL"
+    ],
+    "if_unfilled": "RECORD_REASON_AND_WAIT_FOR_NEXT_AFTER_CLOSE_DECISION",
+    "industry": null,
+    "industry_state": "unknown",
+    "intraday_actions": [
+      "CHECK_PRESET_CONDITIONS",
+      "PAUSE_OR_CANCEL",
+      "APPLY_PRESET_RISK_EXIT_IF_EXECUTABLE"
+    ],
+    "limit_price": null,
+    "market_as_of": "2026-11-27T08:00:00.000000+00:00",
+    "market_state": "unknown",
+    "plan_id": "a56a1f6b2a7e19ce325b90ea41f1c654905b50991b0f1d1e2f7fcfbf8a106489",
+    "published_at": "2026-11-27T08:00:00.000000+00:00",
+    "quantity": 100,
+    "reasons": {
+      "P0": [
+        "CONFIRM_OPENING_STATUS_AND_PRICE_BANDS"
+      ],
+      "P1": [
+        "RISK_BUDGET_WITHIN_LIMITS"
+      ],
+      "P2": [
+        "DOSSIER_MISSING",
+        "PRICE_ONLY_SIMULATION"
+      ],
+      "P3": [
+        "STRATEGY_ELIGIBLE"
+      ],
+      "P4": [
+        "BUY_WITHIN_SHARED_LIMITS"
+      ]
+    },
+    "replaces_plan_id": null,
+    "research": {
+      "status": "missing"
+    },
+    "revision": 1,
+    "revision_comparison": {
+      "budget_changes": {},
+      "condition_changes": [],
+      "current": {
+        "account_known_at": "2026-11-27T08:00:00.000000+00:00",
+        "action": "BUY",
+        "blocking_reasons": [],
+        "budget": {
+          "budget_expires_at": null,
+          "cash_reserve": "0",
+          "funds_needed_at": null,
+          "max_industry_exposure": "1",
+          "max_symbol_exposure": "1",
+          "max_total_exposure": "1",
+          "pause_conditions": []
+        },
+        "confirmable": true,
+        "confirmation_status": "PREVIEW",
+        "dossier_version": null,
+        "effective_at": "2026-11-27T08:00:00.000000+00:00",
+        "market_as_of": "2026-11-27T08:00:00.000000+00:00",
+        "plan_id": "a56a1f6b2a7e19ce325b90ea41f1c654905b50991b0f1d1e2f7fcfbf8a106489",
+        "published_at": "2026-11-27T08:00:00.000000+00:00",
+        "quantity": 100,
+        "reasons": {
+          "P0": [
+            "CONFIRM_OPENING_STATUS_AND_PRICE_BANDS"
+          ],
+          "P1": [
+            "RISK_BUDGET_WITHIN_LIMITS"
+          ],
+          "P2": [
+            "DOSSIER_MISSING",
+            "PRICE_ONLY_SIMULATION"
+          ],
+          "P3": [
+            "STRATEGY_ELIGIBLE"
+          ],
+          "P4": [
+            "BUY_WITHIN_SHARED_LIMITS"
+          ]
+        },
+        "research": {
+          "fundamental_gate": null,
+          "invalidation_triggers": null,
+          "strategy_whitelist": null,
+          "thesis_status": null,
+          "valid_until": null
+        },
+        "source_result_id": null,
+        "trigger_effective_at": null,
+        "trigger_reason": "计划生成"
+      },
+      "kind": "first",
+      "previous": null,
+      "research_changes": {}
+    },
+    "sellable_quantity": 0,
+    "session": "2026-11-30",
+    "simulated": true,
+    "snapshot_id": "9b8bf026f47c9cf4f84ad731ddd81b5f6cdb050b1687473fef47ed445ab375b3",
+    "stock_state": "unknown",
+    "strategy_version": "daily-trend-a26c0bb47ea27eb7",
+    "symbol": "600362.SH",
+    "target_fraction": "1",
+    "target_quantity": 100,
+    "trigger_effective_at": null,
+    "trigger_reason": "计划生成",
+    "valid_until": "2026-11-30T07:00:00.000000+00:00"
+  }
+}

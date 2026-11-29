@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 from roll.v3.storage import json_text
 
 
-INSTRUCTIONS = """只用本次冻结的江西铜业 E0/E1 开发实验输入回答 question，按 JSON Schema 提交一份中文解读。
+INSTRUCTIONS = """只用本次标的冻结的 E0/E1 开发实验输入回答 question，按 JSON Schema 提交一份中文解读。
 每项 claims 说明一项结果及其意义，并在 metrics 中填入 public.metrics 的确切键与原始 JSON 值。
 也可用 evidence 的确切键加 #字段名定位数字，如 trade:e0:交易日#quantity 或 segment:始日:末日#net_difference。
 可引用的字段见 evidence_metric_fields。收益与回撤数值是比率，null 表示无依据。

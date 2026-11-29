@@ -2,10 +2,11 @@
 from datetime import date
 from typing import Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from roll.v3.etf_basket_versions import FIXED_BASKET_VERSION
+from roll.v3.research_proposals import ResearchProposal, ReviewConflict
 from roll.v3.research_pipeline import identity
 from roll.v3.research_view import research_view
 from roll.v3.research_result_store import layer_status
@@ -38,6 +39,24 @@ class ResearchSyncInput(BaseModel):
     target_id: str = "CN"
     as_of: str | None = None
     purpose: str = "LIVE_RUN"
+
+
+class ProposalSave(BaseModel):
+    group: Literal["dossier", "subjective", "both"]
+    value: dict
+    baseline: dict[str, str | None]
+
+
+class ProposalConfirmation(BaseModel):
+    group: Literal["dossier", "subjective"]
+    review: str
+    confirmed_by: str
+    baseline: dict[str, str | None]
+
+
+class ProposalPreview(BaseModel):
+    dossier: dict
+    subjective: dict
 
 
 def research_router(service):
@@ -91,5 +110,46 @@ def research_router(service):
     def confirm_display(result_id: str, payload: DisplayInput = DisplayInput()):
         return service.confirm_display(result_id, fulfilled_ids=payload.fulfilled_ids,
                                        displayed_hypothesis_ids=payload.displayed_hypothesis_ids)
+
+    proposal_path = "/{symbol}/proposals/{result_id}"
+
+    def proposal_action(book_id, symbol, result_id, as_of, action, *args):
+        try:
+            with service.database(write=True) as db:
+                proposal = ResearchProposal(service, db, book_id, symbol, result_id, as_of)
+                return action(proposal, *args)
+        except ReviewConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.get(proposal_path)
+    def open_proposal(symbol: str, result_id: str, book_id: str = "real", as_of: str | None = None):
+        return proposal_action(book_id, symbol, result_id, as_of, ResearchProposal.state)
+
+    @router.post(proposal_path + "/save")
+    def save_proposal(symbol: str, result_id: str, body: ProposalSave, book_id: str = "real", as_of: str | None = None):
+        return proposal_action(book_id, symbol, result_id, as_of, ResearchProposal.save,
+                               body.group, body.value, body.baseline)
+
+    @router.post(proposal_path + "/confirm")
+    def confirm_proposal(symbol: str, result_id: str, body: ProposalConfirmation,
+                         book_id: str = "real", as_of: str | None = None):
+        return proposal_action(book_id, symbol, result_id, as_of, ResearchProposal.confirm,
+                               body.group, body.review, body.confirmed_by, body.baseline)
+
+    @router.post(proposal_path + "/regenerate")
+    def compare_regenerated(symbol: str, result_id: str, body: ProposalPreview, book_id: str = "real"):
+        return proposal_action(book_id, symbol, result_id, None,
+                               lambda proposal: proposal.compare_fields(body.dossier, body.subjective, regenerate=True))
+
+    @router.post(proposal_path + "/preview")
+    def preview_proposal(symbol: str, result_id: str, body: ProposalPreview,
+                         book_id: str = "real", as_of: str | None = None):
+        return proposal_action(book_id, symbol, result_id, as_of, ResearchProposal.preview,
+                               body.dossier, body.subjective)
+
+    @router.delete(proposal_path)
+    def discard_proposal(symbol: str, result_id: str, group: Literal["dossier", "subjective", "both"] = "both",
+                         book_id: str = "real", as_of: str | None = None):
+        return proposal_action(book_id, symbol, result_id, as_of, ResearchProposal.discard, group)
 
     return router

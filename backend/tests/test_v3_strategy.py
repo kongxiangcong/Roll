@@ -1,5 +1,7 @@
 import argparse
 
+import pytest
+
 from roll.v3.strategy_cli import register
 
 
@@ -35,7 +37,8 @@ def test_freeze_registers_a_replayable_strategy_version_without_production_admis
     assert command(tmp_path, "freeze")["strategy"]["version"] == version
 
 
-def test_replay_uses_visible_dividends_and_reports_warmup_and_gaps(tmp_path):
+@pytest.mark.parametrize("symbol", ["600362.SH", "600036.SH"])
+def test_replay_uses_visible_dividends_and_reports_warmup_and_gaps(tmp_path, symbol):
     from decimal import Decimal
     import json
 
@@ -59,13 +62,13 @@ def test_replay_uses_visible_dividends_and_reports_warmup_and_gaps(tmp_path):
         ("2023-07-06", "10", "10", "10"),
     ):
         rows.append({
-            "series": "daily_bar", "symbol": "600362.SH", "trade_date": day, "source": "fixture",
+            "series": "daily_bar", "symbol": symbol, "trade_date": day, "source": "fixture",
             "available_at": day + "T15:05:00+08:00", "received_at": day + "T15:05:00+08:00",
             "payload": {"close": close, "prior_close": prior, "pre_close": reference,
                         "trading_status": "trading"},
         })
     rows.append({
-        "series": "adjustment_factor", "symbol": "600362.SH", "trade_date": action_day,
+        "series": "adjustment_factor", "symbol": symbol, "trade_date": action_day,
         "source": "fixture", "available_at": action_day + "T09:30:00+08:00",
         "received_at": action_day + "T09:30:00+08:00",
         "payload": {"dividend_per_share": "1", "bonus_per_share": "0", "rights_per_share": "0"},
@@ -79,10 +82,10 @@ def test_replay_uses_visible_dividends_and_reports_warmup_and_gaps(tmp_path):
     incoming.write_text(json.dumps(rows), encoding="utf-8")
     run("market", "import", str(incoming))
     snapshot_id = run(
-        "market", "freeze", "600362.SH", "--start", "2023-07-03", "--end", "2023-07-07",
+        "market", "freeze", symbol, "--start", "2023-07-03", "--end", "2023-07-07",
         "--series", "daily_bar", "--series", "adjustment_factor", "--as-of", "2023-07-07T17:00:00+08:00",
     )["snapshot_id"]
-    version = run("strategy", "freeze", "--fast", "1", "--slow", "3")["strategy"]["version"]
+    version = run("strategy", "freeze", "--symbol", symbol, "--fast", "1", "--slow", "3")["strategy"]["version"]
     replay = run("strategy", "replay", version, snapshot_id, "--start", "2023-07-03",
                  "--end", "2023-07-07")["sessions"]
     assert [row["status"] for row in replay] == ["warmup", "warmup", "ready", "ready", "missing"]
@@ -124,6 +127,18 @@ def test_revealed_acceptance_window_cannot_independently_accept_a_changed_strate
     assert first["independent"] is True
     assert run("strategy", "open-acceptance", versions[0], snapshot_id, "run-1") == first
 
+    bank = run("strategy", "freeze", "--symbol", "600036.SH", "--at", "2026-11-26T09:00:00+08:00")
+    assert bank["acceptance"]["new_independent_run_allowed"]
+    bank_version = bank["strategy"]["version"]
+    assert run("strategy", "show", bank_version)["acceptance"]["exposures"] == []
+    with pytest.raises(ValueError, match="标的"):
+        run("strategy", "open-acceptance", bank_version, snapshot_id, "wrong-symbol")
+    bank_snapshot = run(
+        "market", "freeze", "600036.SH", "--start", "2020-01-02", "--end", "2026-11-25",
+        "--series", "daily_bar", "--series", "adjustment_factor", "--as-of", "2026-11-26T10:00:00+08:00",
+    )["snapshot_id"]
+    assert run("strategy", "open-acceptance", bank_version, bank_snapshot, "bank-independent")["independent"]
+
     changed = run("strategy", "show", versions[1], "--as-of", "2026-11-26T13:00:00+08:00")
     assert changed["acceptance"]["new_independent_run_allowed"] is False
     assert changed["acceptance"]["exposures"][0]["run_id"] == "run-1"
@@ -164,3 +179,17 @@ def test_production_admission_requires_independent_history_and_consecutive_forwa
     with pytest.raises(ValueError, match="签收记录不存在"):
         command(tmp_path, "forward-result", version, "invented-signoff", "pass", "--at", "2026-12-28T16:00:00+08:00")
     assert command(tmp_path, "show", version, "--as-of", "2026-12-28T17:00:00+08:00")["forward_review"] is None
+
+
+def test_freeze_instantiates_the_symbol_before_fingerprinting(tmp_path):
+    copper = command(tmp_path, "freeze", "--symbol", "600362.SH")
+    bank = command(tmp_path, "freeze", "--symbol", "600036.sh")
+    assert copper["strategy"]["version"] == "daily-trend-a1ec1690f0f3932d"
+    assert copper["protocol"]["version"] == "protocol-b9ffbd4bcd786105"
+    assert bank["scope"]["symbols"] == ["600036.SH"]
+    assert "600036.SH" in bank["strategy"]["name"]
+    assert "600036" in bank["protocol"]["hypothesis"]["id"]
+    assert "600036.SH" in bank["protocol"]["hypothesis"]["statement"]
+    assert bank["strategy"]["version"] != copper["strategy"]["version"]
+    assert bank["protocol"]["version"] != copper["protocol"]["version"]
+    assert command(tmp_path, "show", bank["strategy"]["version"]) == bank

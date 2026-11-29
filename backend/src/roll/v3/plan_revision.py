@@ -16,16 +16,19 @@ def _side(data_dir, db, plan):
     constraints = plan.get("account_constraints") or {}
     budget = {key: constraints.get(key) for key in (
         "cash_reserve", "max_total_exposure", "max_symbol_exposure", "max_industry_exposure",
-        "funds_needed_at", "budget_expires_at", "pause_conditions")}
+        "funds_needed_at", "budget_expires_at", "pause_conditions", "scheduled_outflows", "monthly_contribution",
+        "max_drawdown_amount", "max_drawdown_fraction")}
     if plan.get("budget_id") and "pause_conditions" not in constraints:
         frozen = AccountLedger(data_dir, db=db).read_snapshot(plan["account_snapshot_id"])
         budget["pause_conditions"] = list(frozen.risk_budget.pause_conditions)
     return {
         "budget": budget,
         **{key: plan.get(key) for key in (
-            "plan_id", "dossier_version", "action", "quantity", "confirmation_status",
+            "plan_id", "dossier_version", "action", "quantity", "confirmation_status", "cash_reserved",
+            "subjective_plan", "snapshot_id", "account_snapshot_id", "budget_id",
             "market_as_of", "account_known_at", "effective_at", "trigger_reason", "trigger_effective_at", "published_at",
             "reasons")},
+        "risk": comparison.get("risk", {}), "drawdown": comparison.get("drawdown", {}),
         "confirmable": comparison.get("confirmable"),
         "blocking_reasons": comparison.get("blocking_reasons", []),
         "source_result_id": dossier.get("source_result_id"),
@@ -94,6 +97,11 @@ def revision_comparison(data_dir, db, previous, current):
         change.update(_trigger_changes(change["previous"] or [], change["current"] or []))
         if not any(change[key] for key in ("added", "removed", "modified")):
             del changes["invalidation_triggers"]
-    return {"kind": "revision" if before else "first", "previous": before, "current": after,
+    old_terms = (before["subjective_plan"] or {}).get("terms", {}) if before else {}
+    new_terms = (after["subjective_plan"] or {}).get("terms", {})
+    return {"term_changes": _changes(old_terms, new_terms) if before else {},
+            "risk_changes": _changes({**before["risk"], **before["drawdown"]},
+                                     {**after["risk"], **after["drawdown"]}) if before else {},
+            "kind": "revision" if before else "first", "previous": before, "current": after,
             "research_changes": changes, "condition_changes": _condition_changes(previous, current) if before else [],
             "budget_changes": _changes(before["budget"], after["budget"]) if before else {}}

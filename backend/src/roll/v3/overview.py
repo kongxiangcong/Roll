@@ -433,7 +433,8 @@ def build_overview(data_dir, *, book_id="real", as_of=None, include_watchlist=Tr
     if account:
         summary = PlanLedger(data_dir).commitment_summary(book_id, as_of=cutoff)
         account_summary.update({field: summary[field] for field in (
-            "cash_available_to_allocate", "remaining_commitment", "broker_frozen_offset")})
+            "cash_available_to_allocate", "remaining_commitment", "broker_frozen_offset", "net_commitment",
+            "unpaid_outflows", "reserve_total", "scheduled_outflows", "cash_contributions")})
     watchlist_rows = []
     if include_watchlist:
         positions = _position_data(ordered_symbols, account_summary, holdings, metrics, unavailable=0.0)

@@ -69,7 +69,7 @@ function hypothesisLedger(view, confirm) {
         " · " + r.confirmed_at), el("small", {}, "来源版本 " + r.result_id))))));
 }
 
-export function stockCard(api, symbol, followupId) {
+export function stockCard(api, symbol, followupId, book = "real") {
   const target = { target_type: "stock", target_id: symbol, purpose: "LIVE_RUN" };
   const route = location.hash;
   const body = el("div", { class: "stock-body" });
@@ -80,10 +80,11 @@ export function stockCard(api, symbol, followupId) {
     el("div", { class: "card-head" }, el("h2", { class: "card-title" }, "个股研究结果"), action.form), message, body, questions.root);
   root.dataset.route = route;
   root.dataset.symbol = symbol;
+  root.dataset.book = book;
   const history = researchHistory(api, result => el("div", {}, stockResult(result),
     el("h3", {}, "当版假设"), el("ul", {}, result.payload.hypotheses.map(h => hypothesisRow(h, false, result.payload.findings)))),
     id => { root.toggleAttribute("data-replay", Boolean(id)); draft.close(); });
-  const draft = sourceDraft(api, symbol, () => history.selected || root.dataset.resultId);
+  const draft = sourceDraft(api, symbol, () => history.selected || root.dataset.resultId, book);
   draft.root.hidden = true;
   root.insertBefore(draft.root, questions.root);
   root.insertBefore(history.root, questions.root);
@@ -126,7 +127,10 @@ export function stockCard(api, symbol, followupId) {
         body.replaceChildren();
         body.append(...questions.controls(canonicalAttempts));
         const primary = current || insufficient;
-        if (primary) root.dataset.resultId = primary.result_id;
+        if (primary) {
+          if (!history.selected && root.dataset.resultId !== primary.result_id) draft.close();
+          root.dataset.resultId = primary.result_id;
+        }
         if (insufficient) body.append(stockResult(insufficient, current));
         if (current) body.append(stockResult(current, previous),
           hypothesisLedger(view, e => confirm(current.result_id, e.currentTarget)));

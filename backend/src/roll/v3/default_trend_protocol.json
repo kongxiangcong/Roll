@@ -1,13 +1,13 @@
 {
   "family": "daily-trend",
   "hypothesis": {
-    "id": "600362-daily-trend-continuation",
-    "statement": "江西铜业的中期价格趋势有延续性。按预登记均线规则降低趋势转弱时的风险敞口，在交易成本后仍可获得高于不主动交易的收益，并较买入持有降低回撤。"
+    "id": "{code}-daily-trend-continuation",
+    "statement": "{subject}的中期价格趋势有延续性。按预登记均线规则降低趋势转弱时的风险敞口，在交易成本后仍可获得高于不主动交易的收益，并较买入持有降低回撤。"
   },
   "strategy": {
-    "name": "600362.SH 日频趋势",
+    "name": "{symbol} 日频趋势",
     "logic_version": "total-return-sma-v1",
-    "scope": {"symbols": ["600362.SH"], "frequency": "daily", "side": "long_only"},
+    "scope": {"symbols": ["{symbol}"], "frequency": "daily", "side": "long_only"},
     "features": [
       "原始收盘价、交易状态、公司行动调整因子中的实际每股股息和送转比例",
       "用当日之前及当日生效且在信号截止时点可见的现金分派和送转股构建总回报指数，不使用未来复权因子"

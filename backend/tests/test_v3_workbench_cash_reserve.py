@@ -98,6 +98,24 @@ def test_budget_revision_preserves_confirmed_plan_and_rechecks_other_candidates(
         assert stale.is_client_error
         assert api.get("/api/account").json()["risk_budget"]["cash_reserve"] == "1500"
 
+@pytest.mark.parametrize("terms", [
+    {"max_drawdown_amount": "0"},
+    {"scheduled_outflows": [{"outflow_id": "rent", "purpose": "房租", "due_date": "2026-12-01", "amount": "2150"}]},
+])
+def test_allocation_budget_rechecks_confirmed_unsubmitted_buy(tmp_path, clock, terms):
+    admit(tmp_path)
+    with TestClient(create_app(tmp_path)) as api:
+        original, = api.post("/api/plans/confirm", json={"symbols": [SYMBOL], "confirm_symbols": [SYMBOL]}).json()["confirmed"]
+        clock[0] = "2026-11-27T16:05:00+08:00"
+        change = {"symbol": SYMBOL, "budget_id": "fixture-budget", "cash_reserve": "0", **terms}
+        result = api.post("/api/account/real/cash-reserve", json=change)
+        assert result.is_success, result.text
+        decision = result.json()["decision"]
+        revision, = decision["plans"]
+        assert revision["replaces_plan_id"] == original["plan_id"]
+        assert revision["quantity"] == 0 and SYMBOL not in decision["current_executable_versions"]
+
+
 @pytest.mark.parametrize("ordered", [0, 100])
 def test_budget_recheck_replaces_local_sell_reservation_and_keeps_broker_order(tmp_path, clock, ordered):
     now = clock[0]
@@ -120,3 +138,141 @@ def test_budget_recheck_replaces_local_sell_reservation_and_keeps_broker_order(t
                             json={"symbol": SYMBOL, "budget_id": "old", "cash_reserve": "50"})
         revised, = response.json()["decision"]["plans"]
         assert (revised["action"], revised["quantity"]) == ("SELL", 300 - ordered)
+
+
+def test_personal_budget_can_be_reviewed_after_reopening(tmp_path, clock):
+    admit(tmp_path)
+    with workbench_browser(create_app(tmp_path)) as (page, api):
+        page.goto("http://roll.test/#decision/" + SYMBOL + "/budget")
+        page.get_by_role("button", name="添加刚性支出").click(timeout=2500)
+        page.get_by_label("支出用途").fill("房租")
+        page.get_by_label("到期日").fill("2026-12-01")
+        page.get_by_label("支出金额（元）").fill("800")
+        page.get_by_label("每月新增资金参考（元）").fill("500")
+        page.get_by_label("回撤金额上限（元）").fill("200")
+        with page.expect_response(lambda r: r.url.endswith("/cash-reserve")) as response:
+            page.get_by_role("button", name="保存预算并重算").click()
+        assert response.value.ok, response.value.text()
+        page.reload()
+        expect(page.get_by_label("支出用途")).to_have_value("房租")
+        expect(page.get_by_label("每月新增资金参考（元）")).to_have_value("500")
+        expect(page.get_by_label("回撤金额上限（元）")).to_have_value("200")
+        expect(page.get_by_role("region", name="可分配现金明细")).to_contain_text("800")
+        page.get_by_text("登记实际出入金", exact=True).click()
+        page.get_by_label("出入金流水标识").fill("rent-partial")
+        page.get_by_label("实际发生时间").fill(page.evaluate("""iso => {
+            const date = new Date(iso);
+            date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
+            return date.toISOString().slice(0, 16);
+        }""", clock[0]))
+        page.get_by_label("实际出入金额（出金填负数）").fill("-300")
+        page.get_by_label("变动后券商可用现金").fill("1900")
+        page.get_by_label("关联刚性支出").select_option(label="房租")
+        with page.expect_response(lambda r: r.url.endswith("/cash")) as paid:
+            page.get_by_role("button", name="确认实际出入金").click()
+        assert paid.value.ok, paid.value.text()
+        expect(page.get_by_role("region", name="可分配现金明细")).to_contain_text("未付 ¥500")
+
+
+def test_scheduled_payment_keeps_allocatable_cash_and_corrections_reopen_balance(tmp_path, clock):
+    from roll.v3.storage import database
+    from roll.v3.strategy import _append_event
+    from roll.v3.market import utc_timestamp
+    from test_v3_plan import _seed_trend
+
+    now = clock[0]
+    version = _seed_trend(tmp_path)
+    with database(tmp_path, write=True) as db:
+        _append_event(db, version, "admitted", utc_timestamp(now), {"forward_signoff_id": "fixture"})
+    publish(tmp_path, "entry", "intact", extra=f"strategy_whitelist: [{version}]")
+    ledger = AccountLedger(tmp_path)
+    ledger.initialize("real", cash=50000, available_cash=50000, effective_at=now, known_at=now)
+    ledger.set_risk_budget("real", budget_id="base", cash_reserve=10000, max_total_exposure=1,
+                           max_symbol_exposure=1, max_industry_exposure=1, effective_at=now, known_at=now)
+    with TestClient(create_app(tmp_path)) as api:
+        terms = {"symbol": SYMBOL, "budget_id": "base", "cash_reserve": "10000", "monthly_contribution": "12000",
+                 "scheduled_outflows": [{"outflow_id": "rent", "purpose": "房租", "amount": "8000",
+                                         "due_date": "2026-11-01"}]}
+        saved = api.post("/api/account/real/cash-reserve", json=terms)
+        assert saved.is_success, saved.text
+        def summary():
+            return api.get("/api/overview", params={"as_of": now, "include_watchlist": False}).json()["account_summary"]
+        confirmed, = api.post("/api/plans/confirm", json={"symbols": [SYMBOL], "confirm_symbols": [SYMBOL]}).json()["confirmed"]
+        pending = {"plan_id": confirmed["plan_id"], "event_id": "broker-pending", "order_id": "broker-order",
+                   "status": "pending", "max_amount": "2000", "order_quantity": 100, "effective_at": now}
+        assert api.post("/api/account/real/orders", json=pending).is_success
+        assert api.post("/api/account/real/release", json={"plan_id": confirmed["plan_id"],
+                        "event_id": "release-local", "effective_at": now}).is_success
+        assert Decimal(summary()["net_commitment"]) == 2000
+        assert Decimal(summary()["cash_available_to_allocate"]) == 30000
+        payment = {"event_id": "paid", "effective_at": now, "outflow_id": "rent", "delta": "-3000"}
+        for _ in range(2):
+            assert api.post("/api/account/real/cash", json=payment).is_success
+        partial = summary()
+        assert Decimal(partial["cash_available_to_allocate"]) == 30000
+        assert Decimal(partial["unpaid_outflows"]) == 5000
+        assert Decimal(partial["reserve_total"]) == 15000
+        correction = {"event_id": "amended", "target_event_id": "paid", "replacement": {"delta": "-8000"}, "known_at": now}
+        response = api.post("/api/account/real/corrections", json=correction)
+        assert response.is_success, response.text
+        assert Decimal(summary()["unpaid_outflows"]) == 0
+        assert Decimal(summary()["cash_available_to_allocate"]) == 30000
+        deposit = {"event_id": "salary", "effective_at": now, "delta": "12000"}
+        for _ in range(2):
+            assert api.post("/api/account/real/cash", json=deposit).is_success
+        assert Decimal(summary()["cash_available_to_allocate"]) == 42000
+        assert [e["event_id"] for e in summary()["cash_contributions"]] == ["salary"]
+        prior_snapshot = api.get("/api/account").json()["snapshot_id"]
+        changed = {**terms, "budget_id": saved.json()["budget_id"], "monthly_contribution": "50000",
+                   "scheduled_outflows": [{**terms["scheduled_outflows"][0], "due_date": "2027-01-01", "amount": "8500"}]}
+        amended = api.post("/api/account/real/cash-reserve", json=changed)
+        assert amended.is_success, amended.text
+        assert Decimal(summary()["unpaid_outflows"]) == 500
+        cancelled = api.post("/api/account/real/cash-reserve", json={**changed,
+                             "budget_id": amended.json()["budget_id"], "scheduled_outflows": []})
+        assert cancelled.is_success, cancelled.text
+        assert Decimal(summary()["cash_available_to_allocate"]) == 42000
+        assert api.get("/api/account", params={"snapshot_id": prior_snapshot}).json()["risk_budget"]["monthly_contribution"] == "12000"
+
+
+def test_two_opportunities_spend_shared_drawdown_only_on_confirmation(tmp_path, clock):
+    from roll.v3 import strategy
+    from roll.v3.research import ResearchDossiers
+    from roll.v3.storage import database
+    from roll.v3.market import utc_timestamp
+    from test_v3_plan import _seed_trend
+
+    bank = "600036.SH"
+    now = clock[0]
+    ledger = AccountLedger(tmp_path)
+    ledger.initialize("real", cash=50000, available_cash=50000, effective_at=now, known_at=now)
+    ledger.set_risk_budget("real", budget_id="cap", cash_reserve=0, max_total_exposure=1,
+                           max_symbol_exposure=1, max_industry_exposure=1, effective_at=now, known_at=now,
+                           max_drawdown_amount=700)
+    first = _seed_trend(tmp_path)
+    second = strategy.StrategyRegistry(tmp_path).freeze_default(
+        symbol=bank, fast=1, slow=2, frozen_at="2026-11-26T15:05:00+08:00",
+    )["strategy"]["version"]
+    with database(tmp_path, write=True) as db:
+        for version in (first, second):
+            strategy._append_event(db, version, "admitted", utc_timestamp(now), {"forward_signoff_id": "fixture"})
+    template = publish(tmp_path, "copper", "intact", extra=f"strategy_whitelist: [{first}]\nstop_price: 5")
+    dossiers = ResearchDossiers(tmp_path)
+    dossiers.import_draft(bank, template["markdown"].replace(first, second), version="bank")
+    dossiers.publish(bank, "bank", "演练研究者")
+    append_observations(tmp_path, [{"series": "daily_bar", "symbol": bank, "trade_date": day, "source": "fixture",
+        "available_at": day + "T15:05:00+08:00", "received_at": day + "T15:05:00+08:00",
+        "payload": {"close": price, "pre_close": "10", "prior_close": "10", "trading_status": "trading"}}
+        for day, price in [("2026-11-26", "10"), ("2026-11-27", "11")]])
+    with TestClient(create_app(tmp_path)) as api:
+        both = {"symbols": [SYMBOL, bank]}
+        offered = api.post("/api/plans/compare", json=both).json()["plans"]
+        assert [(p["quantity"], Decimal(p["comparison"]["drawdown"]["candidate_loss"])) for p in offered] == [(100, 600)] * 2
+        refused = api.post("/api/plans/confirm", json={**both, "confirm_symbols": both["symbols"]})
+        assert refused.is_client_error and "回撤" in refused.json()["detail"]
+        assert api.get("/api/plans").json() == []
+        confirmed = api.post("/api/plans/confirm", json={**both, "confirm_symbols": [bank]}).json()
+        assert confirmed["confirmed"][0]["quantity"] == 100
+        remaining, = confirmed["plans"]
+        assert remaining["symbol"] == SYMBOL and remaining["quantity"] == 0
+        assert Decimal(remaining["comparison"]["drawdown"]["pending_loss"]) == Decimal("605.01")

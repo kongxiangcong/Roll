@@ -91,18 +91,18 @@ def test_return_to_original_announcement_publish_verify_and_recheck(tmp_path, cl
             row.get_by_role("button", name="据此起草/更新交易档案约束").click()
         def publish_source(row, version, gate):
             row.get_by_label("版本", exact=True).fill(version)
-            row.get_by_label("基本面门禁").select_option(gate)
-            evidence = json.loads(row.get_by_label("引用证据").input_value())
+            row.get_by_label("基本面门禁", exact=True).select_option(gate)
+            evidence = json.loads(row.get_by_label("引用证据", exact=True).input_value())
             notice = next(e for e in evidence if e.get("document_id") == "JC-2026-11")
-            basis = json.loads(row.get_by_label("约束依据").input_value())
+            basis = json.loads(row.get_by_label("约束依据", exact=True).input_value())
             basis["fundamental_gate"] = {"evidence_refs": [notice["id"]]}
-            row.get_by_label("约束依据").fill(json.dumps(basis))
-            row.get_by_label("有效期截止").fill("2027-01-15T16:00")
+            row.get_by_label("约束依据", exact=True).fill(json.dumps(basis))
+            row.get_by_label("有效期截止", exact=True).fill("2027-01-15T16:00")
             previous = dossier()["version"]
             row.get_by_role("button", name="保存草稿").click()
             expect(row).to_contain_text("草稿已保存")
             assert dossier()["version"] == previous
-            row.get_by_label("确认人").fill("走查研究者")
+            row.get_by_label("确认人", exact=True).fill("走查研究者")
             row.get_by_role("button", name="确认发布").click()
             expect(row).to_contain_text("已发布新版本研究档案")
             return dossier()

@@ -8,6 +8,7 @@ import json
 from operator import eq, ge, gt, le, lt, ne
 
 from roll.v3.account import AccountSnapshot, RiskBudget
+from roll.v3.drawdown import DrawdownCapacity, stop_price
 from roll.v3.execution import (
     EXECUTION_RULES_VERSION,
     ExecutionIntent,
@@ -18,10 +19,12 @@ from roll.v3.execution import (
     supports_security,
 )
 from roll.v3.market import utc_timestamp
+from roll.v3.subjective_candidates import describe_subjective, entry_blocks, subjective_option
 from roll.v3.storage import instant, json_text, session_time
 
 
-DECISION_RULES_VERSION = "after-close-p0-p4-v1"
+LEGACY_DECISION_RULES_VERSION = "after-close-p0-p4-v1"
+DECISION_RULES_VERSION = "after-close-p0-p4-v2"
 ZERO = Decimal(0)
 ONE = Decimal(1)
 _COMPARISONS = {"<": lt, "<=": le, "==": eq, "!=": ne, ">=": ge, ">": gt}
@@ -65,6 +68,7 @@ class PlanReservation:
     quantity: int = 0
     broker_offset: Decimal = ZERO
     side: str = "BUY"
+    stop_price: Decimal | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "remaining", Decimal(str(self.remaining)))
@@ -80,6 +84,8 @@ class DecisionRules:
     reservations: tuple[PlanReservation, ...] = ()
     execution: ExecutionRules = field(default_factory=ExecutionRules)
     allow_price_only: bool = False
+    drawdown_basis: Mapping = field(default_factory=dict)
+    subjective_plans: Mapping = field(default_factory=dict)
 
     def __post_init__(self):
         if self.allow_price_only and not (self.simulated and self.strategy_versions):
@@ -124,6 +130,7 @@ class TradingPlan:
     if_unfilled: str
     intraday_actions: tuple[str, ...]
     execution_parameters: ExecutionRules
+    subjective_plan: dict | None = None
     market_as_of: str | None = None
     account_known_at: str | None = None
     effective_at: str | None = None
@@ -152,7 +159,7 @@ def execution_intent(plan: Mapping, plan_id=None) -> ExecutionIntent | None:
     )
 
 
-def _valuation(account, securities):
+def valuation(account, securities):
     holdings = defaultdict(int)
     for lot in account.lots:
         holdings[lot.symbol] += lot.quantity
@@ -179,7 +186,7 @@ def uncommitted_cash(account, budget, committed):
     """Cash available after the local reserve and commitments net of broker freezing."""
     if account.available_cash is None or budget is None:
         return None
-    return max(ZERO, min(account.cash, account.available_cash) - budget.cash_reserve - committed)
+    return max(ZERO, min(account.cash, account.available_cash) - budget.cash_reserve - account.unpaid_outflows - committed)
 
 
 @dataclass
@@ -410,7 +417,7 @@ def _directions(security, close, known_sellable, shares, account, symbol, sessio
 
 
 def _order(symbol, data, account, rules, security, current, marked, sellable, directions, fraction,
-           symbol_limit, headroom, cash, p2):
+           symbol_limit, headroom, cash, p2, total_share_cap=None):
     close = _number(security.close)
     if fraction == ZERO and current:
         if "SELL" not in directions:
@@ -427,6 +434,8 @@ def _order(symbol, data, account, rules, security, current, marked, sellable, di
     if p2:
         return "WATCH", 0, current, ZERO, ["BUY_BLOCKED_P2"]
     target = int(symbol_limit * fraction / close)
+    if total_share_cap is not None:
+        target = min(total_share_cap, target)
     if target <= marked:
         return "HOLD", 0, current, ZERO, ["TARGET_ALREADY_MET"]
     # The open may be dearer than the close. The reservation also caps the actual
@@ -442,7 +451,7 @@ def _order(symbol, data, account, rules, security, current, marked, sellable, di
 
 def decide(data: DecisionData, account: AccountSnapshot, budget: RiskBudget | None,
            dossier: Mapping[str, dict | None], registry: Mapping[str, Sequence[dict]],
-           rules: DecisionRules = DecisionRules(), *, allocate_shared=True, require_buy_confirmation=False) -> tuple[TradingPlan, ...]:
+           rules: DecisionRules = DecisionRules(), *, allocate_shared=True, require_buy_confirmation=False, buy_symbols=None) -> tuple[TradingPlan, ...]:
     """Arbitrate one account's frozen inputs without storage, network, or wall-clock access."""
     if instant(account.effective_at) > instant(data.as_of) or instant(account.known_at) > instant(data.as_of):
         raise ValueError("账户快照晚于裁决截止时点")
@@ -450,16 +459,28 @@ def decide(data: DecisionData, account: AccountSnapshot, budget: RiskBudget | No
     session = date.fromisoformat(str(data.session)).isoformat()
     if session_time(session, 15) <= instant(cutoff):
         raise ValueError("计划时段须晚于裁决交易日")
-    holdings, marked_shares, priced, nav, unpriced = _valuation(account, data.securities)
+    holdings, marked_shares, priced, nav, unpriced = valuation(account, data.securities)
     capacity, sell_reserved = _Capacity.read(data, account, budget, priced, nav, rules)
     candidates = {}
     for symbol, security in data.securities.items():
         research, thesis_reasons, thesis_exit = _research(dossier.get(symbol), cutoff, security)
         options = _strategy_options(registry.get(symbol, ()), symbol, data, security, research, rules)
+        subjective = rules.subjective_plans.get(symbol)
+        if subjective:
+            pending = sum(r.quantity for r in rules.reservations if r.symbol == symbol and r.side == "BUY")
+            option = subjective_option(subjective, options, security, research, session, cutoff, nav, pending, _trigger_state)
+            options.insert(0, option)
+            thesis_reasons.extend(option["hard_conditions"])
         priorities = [option["priority"] for option in options
                       if not option["applicability_reasons"] and option["target_fraction"] is not None]
         candidates[symbol] = (min(priorities, default=float("inf")), research, thesis_reasons, thesis_exit, options)
 
+    terms_by_symbol = {symbol: (dossier.get(symbol) or {}) if result[1]["status"] == "active" else {}
+                       for symbol, result in candidates.items()}
+    stops = {symbol: stop_price(terms_by_symbol[symbol],
+                               next((o for o in result[-1] if o.get("subjective_version") or not o["applicability_reasons"]), {}))
+             for symbol, result in candidates.items()}
+    drawdown = DrawdownCapacity.from_inputs(data, budget, marked_shares, stops, rules)
     plans = []
     for symbol in sorted(candidates, key=lambda symbol: (candidates[symbol][0], symbol)):
         _, research, p2, thesis_exit, options = candidates[symbol]
@@ -472,7 +493,7 @@ def decide(data: DecisionData, account: AccountSnapshot, budget: RiskBudget | No
         directions, p0 = _directions(security, close, sellable, current, account, symbol, session, rules)
         symbol_limit, headroom, cash, p1 = capacity.limits(symbol, security)
         buy_restrictions = p2
-        if rules.allow_price_only:
+        if rules.allow_price_only and symbol not in rules.subjective_plans:
             buy_restrictions = [reason for reason in p2 if reason in {"FUNDAMENTAL_FAIL", "THESIS_BROKEN"}
                                 or reason.startswith("TRIGGER_FIRED:")]
             p2 = [*p2, "PRICE_ONLY_SIMULATION"]
@@ -480,11 +501,19 @@ def decide(data: DecisionData, account: AccountSnapshot, budget: RiskBudget | No
         blockers = [item["reason"] for item in followups if item["kind"] != "question"]
         if security.features.get("tracking_stopped"):
             blockers.append("已停止方案跟踪")
+        if buy_symbols is not None and symbol not in buy_symbols:
+            blockers.append("未选入本次组合")
         buy_restrictions = [*buy_restrictions, *blockers]
         p2 = [*p2, *blockers]
         account_constraints = {
             "cash": account.cash, "broker_available_cash": account.available_cash,
             "cash_reserve": budget.cash_reserve if budget else None,
+            "unpaid_outflows": account.unpaid_outflows,
+            "reserve_total": budget.cash_reserve + account.unpaid_outflows if budget else None,
+            "scheduled_outflows": [asdict(o) for o in budget.scheduled_outflows] if budget else [],
+            "max_drawdown_amount": budget.max_drawdown_amount if budget else None,
+            "max_drawdown_fraction": budget.max_drawdown_fraction if budget else None,
+            "monthly_contribution": budget.monthly_contribution if budget else None,
             "existing_reservations_net_of_broker": capacity.committed, "cash_available_to_allocate": cash,
             "account_value": nav, "unpriced_holdings": unpriced, "existing_position_value": priced.get(symbol),
             "total_reserved_and_position_value": capacity.total,
@@ -505,6 +534,12 @@ def decide(data: DecisionData, account: AccountSnapshot, budget: RiskBudget | No
         cancelled_version = security.features.get("cancelled_exit_version")
         if security.features.get("tracking_stopped") or (cancelled_version and cancelled_version == research.get("version")):
             risk_target = None
+        subjective = rules.subjective_plans.get(symbol)
+        manual = options[0] if subjective else {}
+        manual_exit = manual.get("risk_exits", [])
+        if (manual_exit and current and
+                security.features.get("cancelled_subjective_version") != manual["subjective_version"]):
+            risk_target = 0
         if remaining_exit and current:
             risk_target = max(0, current - remaining_exit)
 
@@ -521,15 +556,18 @@ def decide(data: DecisionData, account: AccountSnapshot, budget: RiskBudget | No
                 action, allocation_reason = "RISK_EXIT_PENDING", "RISK_EXIT_BLOCKED_P0"
 
         p3 = []
+        drawdown_reasons = []
         for option in options:
-            version = option["strategy_version"]
+            version = option.get("candidate_id") or option["strategy_version"]
             exclusions = option["applicability_reasons"]
             p3.extend(f"{version}:{reason}" for reason in exclusions)
             option["selection_reasons"] = list(exclusions)
             option["selected"] = False
             if option["target_fraction"] is None:
                 option["selection_reasons"].append("NO_READY_SIGNAL")
-            if exclusions or option["target_fraction"] is None:
+            signal_blocks = entry_blocks(option, p0)
+            option["selection_reasons"].extend(signal_blocks)
+            if exclusions or signal_blocks or option["target_fraction"] is None:
                 continue
             if risk_target is not None:
                 option["selection_reasons"].append("PRESET_RISK_EXIT_TAKES_PRIORITY")
@@ -537,9 +575,17 @@ def decide(data: DecisionData, account: AccountSnapshot, budget: RiskBudget | No
                 option["selection_reasons"].append("LOWER_REGISTERED_PRIORITY")
             else:
                 alternative = _order(symbol, data, account, rules, security, current, marked_shares[symbol],
-                                     sellable, directions, option["target_fraction"], symbol_limit,
-                                     headroom, cash, buy_restrictions)
+                                     sellable, directions, option.get("allocation_fraction", option["target_fraction"]), symbol_limit,
+                                     headroom, cash, buy_restrictions, option.get("total_share_cap"))
                 option_action, order_size, option_target, order_fee, why = alternative
+                if option_action == "BUY" and drawdown.enabled:
+                    candidate_stop = stop_price(terms_by_symbol[symbol], option)
+                    order_size, drawdown_reasons = drawdown.size(symbol, session, close, candidate_stop,
+                                                                  order_size, rules.execution)
+                    if not order_size:
+                        option["selection_reasons"].extend(["BUY_BLOCKED_P1", *drawdown_reasons])
+                        continue
+                    order_fee = estimate_fees(symbol, session, "BUY", close, order_size, rules.execution)
                 if require_buy_confirmation and option_action == "BUY":
                     option["selection_reasons"].append("AWAITING_USER_CONFIRMATION")
                     allocation_reason = "AWAITING_USER_CONFIRMATION"
@@ -553,6 +599,9 @@ def decide(data: DecisionData, account: AccountSnapshot, budget: RiskBudget | No
                 chosen, target_fraction = version, option["target_fraction"]
                 option["selected"] = True
                 allocation_reason = why[0]
+        if drawdown.enabled and nav is None:
+            drawdown_reasons = list(drawdown.gaps)
+        p1.extend(drawdown_reasons)
         if chosen is None and risk_target is None and options:
             exclusions = [reason for option in options for reason in option["selection_reasons"]]
             allocation_reason = next((reason for reason in exclusions if reason.startswith("BUY_BLOCKED")
@@ -579,10 +628,15 @@ def decide(data: DecisionData, account: AccountSnapshot, budget: RiskBudget | No
         terms = dossier.get(symbol) or {}
         if research["status"] != "active":
             terms = {}
-        stop = _number(terms.get("stop_price") or (risk.get("stop_price") if isinstance(risk, dict) else None))
+        stop = stop_price(terms, manual or strategy)
         distance = max(ZERO, close - stop) if close and stop and stop > ZERO else None
         loss = distance * (marked_shares[symbol] + (quantity if action == "BUY" else 0)) if distance is not None else None
+        buy_size = quantity if action == "BUY" else 0
+        risk_view = drawdown.view(close, stop, buy_size, fee if buy_size else ZERO, drawdown_reasons)
+        if buy_size and allocate_shared and drawdown.remaining is not None:
+            drawdown.remaining = risk_view["remaining_after"]
         comparison = {
+            "drawdown": risk_view,
             "account": {"quantity": quantity if action == "BUY" else 0, "cash_reserved": reserved,
                         "initial_cash": uncommitted_cash(account, budget, capacity.committed), "symbol_value_after": symbol_after if nav else None,
                         "industry_value_after": industry_after if nav else None,
@@ -612,26 +666,31 @@ def decide(data: DecisionData, account: AccountSnapshot, budget: RiskBudget | No
                       "valid_until": utc_timestamp(session_time(session, 15)),
                       "exit": strategy.get("exit_rule"), "invalidation": research.get("triggers", [])},
             "confirmable": action == "BUY", "blocking_reasons": [] if action == "BUY" else
-                [*p0, *p1, *p2, *p3, allocation_reason],
+                [*p0, *p1, *p2, *p3, allocation_reason, *manual.get("entry_reasons", [])],
             "holding_exits": ["预设风险退出", "紧急研究跟进", "手动退出规划"] if current and
                 (thesis_exit or research["status"] == "expired") else [],
         }
         if security.features.get("requires_tracking") and action == "BUY":
             comparison.update(confirmable=False, blocking_reasons=["关联预案并升级为方案跟踪后可确认"])
+        execution_expiry = utc_timestamp(session_time(session, 15))
+        limit = None
+        if subjective:
+            limit, execution_expiry = describe_subjective(comparison, subjective, manual, current, action, close,
+                                                          execution_expiry)
         opening = max(cutoff, utc_timestamp(session_time(session, 9, 30)))
         plans.append(TradingPlan(
             book_id=account.book_id, symbol=symbol, as_of=cutoff, session=session, snapshot_id=data.snapshot_id,
             account_snapshot_id=account.snapshot_id, budget_id=budget.budget_id if budget else None,
-            dossier_version=research.get("version"), strategy_version=chosen, simulated=rules.simulated,
+            dossier_version=research.get("version"), strategy_version=(strategy.get("strategy_version") if chosen else None), subjective_plan=subjective, simulated=rules.simulated,
             market_state=data.market_state, industry=security.industry, industry_state=security.industry_state,
             stock_state=security.stock_state, research=research, account_constraints=account_constraints,
             reasons={"P0": p0, "P1": p1 or ["RISK_BUDGET_WITHIN_LIMITS"], "P2": p2 or ["RESEARCH_CONSTRAINTS_PASS"],
-                     "P3": p3 or (["STRATEGY_ELIGIBLE"] if options else ["NO_REGISTERED_STRATEGY"]),
-                     "P4": [allocation_reason]}, candidates=tuple(options), action=action, quantity=quantity,
+                     "P3": p3 or (["主观预案已关联"] if subjective else ["STRATEGY_ELIGIBLE"] if options else ["NO_REGISTERED_STRATEGY"]),
+                     "P4": list(dict.fromkeys([allocation_reason, *manual_exit, *manual.get("entry_reasons", [])]))}, candidates=tuple(options), action=action, quantity=quantity,
             current_quantity=current, target_quantity=target, target_fraction=target_fraction,
-            sellable_quantity=sellable, allowed_directions=directions, limit_price=None, cash_reserved=reserved,
+            sellable_quantity=sellable, allowed_directions=directions, limit_price=limit, cash_reserved=reserved,
             estimated_fees=fee, execution_window={"start": opening, "end": opening},
-            valid_until=utc_timestamp(session_time(session, 15)),
+            valid_until=execution_expiry,
             execution_conditions=("TARGET_SESSION_OPEN", "CONFIRM_TRADING_STATUS_PRICE_BANDS_AND_SELLABLE_SHARES",
                                   "LIMIT_TO_ORDER_SHARES_AND_RESERVED_CASH"),
             cancel_conditions=("SUPERSEDED", "SESSION_EXPIRED", "PRESET_RISK_PAUSE"),
