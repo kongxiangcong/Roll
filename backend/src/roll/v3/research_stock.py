@@ -36,7 +36,7 @@ def calculate_stock(rows, calendar_extension=()):
     adjustments = observations["adjustment_factor"]
     stock = _windows(days, bars, adjustments, WINDOWS)
     benchmark = _windows(days, observations["index:000300.SH"], {}, WINDOWS)
-    daily_factors, sector_factors = [], []
+    daily_factors, sector_factors, membership_gaps = [], [], []
     for previous, day in zip(days, days[1:]):
         if _effective(bars.get(previous)) and _effective(bars.get(day)):
             ratio, basis = _daily_return(float(bars[previous]["value"]["close"]), bars[day], adjustments.get(day))
@@ -44,6 +44,11 @@ def calculate_stock(rows, calendar_extension=()):
                                       previous_id=bars[previous]["id"], adjustment_id=adjustments.get(day, {}).get("id")))
         codes = {m["index_symbol"] for m in memberships
                  if m["effective_start"] <= day <= (m.get("effective_end") or days[-1])}
+        if len(codes) != 1:
+            if membership_gaps and membership_gaps[-1]["end"] == previous:
+                membership_gaps[-1]["end"] = day
+            else:
+                membership_gaps.append(dict(start=day, end=day))
         industry = observations["industry:" + next(iter(codes))] if len(codes) == 1 else {}
         sector_factors.append(_daily_return(float(industry[previous]["value"]["close"]), industry[day], None)[0]
                               if _effective(industry.get(previous)) and _effective(industry.get(day)) else None)
@@ -59,6 +64,7 @@ def calculate_stock(rows, calendar_extension=()):
     amount = _number(latest.get("amount"))
     mean = stock["20"].get("average_amount")
     return dict(basis_date=days[-1], windows=windows, daily_factors=daily_factors, memberships=memberships,
+                membership_gaps=membership_gaps,
                 turnover_rate=_number(latest.get("turnover_rate")), amount_to_mean20=amount/mean if mean and amount is not None else None,
                 max_drawdown_60=stock["60"].get("max_drawdown"),
                 coverage=_coverage(days[0], days[-1], days, [], bars, []))
@@ -147,7 +153,7 @@ def stock_recheck(public):
                     status = "weakened"
                 else:
                     continue
-            elif (previous["id"] == "smelting-margin" and ("加工费" in body or "TC/RC" in body)
+            elif (previous["id"] == "smelting-margin" and re.search(r"(?:加工费|TC/RC)(?:同比|环比|水平|持续|明显|大幅|进一步|\s)*(?:下降|下行|下滑|走低|减少)", body, re.I)
                   and any(term in body for term in ("受到挤压", "利润受压", "利润下降", "毛利下滑"))):
                 status = "weakened"
             else:

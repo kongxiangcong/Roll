@@ -1,6 +1,9 @@
 """Background workbench adapter for the local ETF market sync."""
 
+from contextlib import nullcontext
 from datetime import date, time, timedelta
+
+import httpx
 
 from roll.market.calendar import extended_sessions, is_session, latest_session
 from roll.v3.etf_basket import member_applies
@@ -38,7 +41,7 @@ def _index_availability(data_dir, symbols, day):
         )}
 
 
-def _sync_indexes(data_dir, requested, day, refresh):
+def _sync_indexes(data_dir, requested, day, refresh, **options):
     symbols = sorted({symbol for symbol in requested.values() if symbol})
     available = _index_availability(data_dir, symbols, day)
     pending = [symbol for symbol in symbols if refresh or symbol not in available]
@@ -47,7 +50,7 @@ def _sync_indexes(data_dir, requested, day, refresh):
     if pending:
         try:
             result = sync_daily_market(data_dir, symbols=pending, indices=pending, start=day, end=day,
-                                       refresh=True)
+                                       refresh=True, **options)
             errors = {item['symbol']: item for item in result['failures']}
             appended = result['appended']
         except (OSError, ValueError) as error:
@@ -70,7 +73,8 @@ def _sync_indexes(data_dir, requested, day, refresh):
 
 
 class EtfSyncRunner(NativeSyncRunner):
-    def __init__(self, data_dir):
+    def __init__(self, data_dir, *, transport=None):
+        self.transport = transport
         self._data_dir = data_dir
         super().__init__()
         self._state = {
@@ -107,11 +111,13 @@ class EtfSyncRunner(NativeSyncRunner):
 
         def worker():
             try:
-                result = sync_etf_market(self._data_dir, symbols=chosen, start=trade_date, end=trade_date,
-                                         refresh=refresh, on_progress=progress)
-                appended, index_failures, index_fields = _sync_indexes(
-                    self._data_dir, requested_indexes, trade_date, refresh,
-                )
+                with (httpx.Client(transport=self.transport) if self.transport is not None else nullcontext()) as client:
+                    options = {"client": client} if client is not None else {}
+                    result = sync_etf_market(self._data_dir, symbols=chosen, start=trade_date, end=trade_date,
+                                             refresh=refresh, on_progress=progress, **options)
+                    appended, index_failures, index_fields = _sync_indexes(
+                        self._data_dir, requested_indexes, trade_date, refresh, **options,
+                    )
                 failures = [*result['failures'], *index_failures]
                 fields = {**result['fields'], 'daily_bar': index_fields}
                 succeeded = any(field['succeeded'] for field in fields.values())

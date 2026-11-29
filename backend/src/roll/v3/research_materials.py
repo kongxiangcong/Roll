@@ -60,7 +60,7 @@ def freeze_disclosure(item, cutoff):
     for section in sorted(sections, key=lambda s: _PRIORITY.get(s["kind"], 2)):
         text = _markdown(section)
         if (section["kind"] in ("directory", "catalog") or not isinstance(text, str) or not text.strip()
-                or text.lstrip().startswith("%PDF-") or "\x00" in text):
+                or re.fullmatch(r"https?://\S+", text.strip()) or text.lstrip().startswith("%PDF-") or "\x00" in text):
             continue
         header = f"### {section['title']} · {section['locator']}\n\n" if item.get("sections") else ""
         if section.get("unit"):
@@ -95,7 +95,7 @@ def material_records(request, response):
             unreadable.append(dict(series=series, reason="source_unconnected", question=item.get("title", "公开材料"),
                                    blocking=False, required_evidence="需要带出处及定位的可读公开材料正文"))
             continue
-        dates = {key: item.get(key) for key in ("disclosed_at", "approved_window")}
+        dates = {key: item.get(key) for key in ("period_date", "disclosed_at", "approved_window")}
         content_hash = digest([material["sha256"], material["locator"], material["title"]])
         version = version_hash(content_hash, item)
         records.append(dict(series=series, symbol=request["target_id"], semantic_hash=version,

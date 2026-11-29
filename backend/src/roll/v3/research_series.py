@@ -8,11 +8,12 @@ from roll.market.calendar import extended_sessions, lookback_sessions
 from roll.v3.market import (
     RESEARCH_SELECTION_RULES, append_observations, persist_snapshot, prepare_snapshot, read_snapshot, utc_timestamp,
 )
-from roll.v3.storage import database, instant
+from roll.v3.storage import database, instant, timestamp
 from roll.v3.research_local_inputs import etf_inputs, imported_documents, native_flows
 from roll.v3.etf_observations import ETF_SERIES
 from roll.v3.research_materials import material_records
 from roll.v3.research_availability import version_hash
+from roll.v3.research_horizons import CN10Y, PE
 
 
 def storage_key(series, target_id):
@@ -35,26 +36,41 @@ def series_request(data_dir, dependencies, request):
         names[series, symbol.upper()] = dep["series"]
     initial = _selection(data_dir, request, scope)
     existing = read_snapshot(data_dir, initial, series=None)["observations"]
-    available = {(r["series"], r["symbol"], r["trade_date"]) for r in existing}
+    available = {(r["series"], r["symbol"], r["trade_date"]) for r in existing
+                 if not (r["series"] == "market:breadth" and r["payload"].get("scenario_value", {}).get("partial"))}
     missing = {}
     refresh = request.get("refresh_range")
     for dep, window in zip(dependencies, scope):
+        if dep["series"] in (PE, CN10Y):
+            history = [r for r in existing if r["series"] == dep["series"]
+                       and r["payload"].get("queried_history_start")]
+            if history and min(r["payload"]["queried_history_start"] for r in history) <= window["start"]:
+                first = min(r["trade_date"] for r in history)
+                days = lookback_sessions(str(end), (end - date.fromisoformat(first)).days + 1,
+                                         initial["calendar_extension"])
+                # Before the local exchange calendar starts, the paired source supplies observed dates.
+                paired = {r["trade_date"] for r in existing if r["series"] in (PE, CN10Y)}
+                known = {r["trade_date"] for r in history}
+                missing[dep["series"]] = sorted(d for d in paired.union(days) - known
+                                                 if first <= d <= window["end"])
+            continue
         if "交易日" not in dep["cadence"]:
             continue
         required = lookback_sessions(str(end), dep["window"], initial["calendar_extension"])
         missing[dep["series"]] = sorted(d for d in required if
             (window["series"], window["symbol"].upper(), d) not in available or
             (refresh and refresh[0] <= d <= refresh[1]))
-    revision_periods = {
+    covered_periods = {
         dep["series"]: sorted({date for series, symbol, date in available
-                                if (series, symbol) == (window["series"], window["symbol"].upper())})[-3:]
+                                if (series, symbol) == (window["series"], window["symbol"].upper())})
         for dep, window in zip(dependencies, scope) if "交易日" not in dep["cadence"]
     }
     return {**request, "dependencies": dependencies, "scope": scope,
-            "missing_sessions": missing, "revision_periods": revision_periods}, names
+            "missing_sessions": missing, "covered_periods": covered_periods,
+            "revision_periods": {key: days[-3:] for key, days in covered_periods.items()}}, names
 
 
-def ensure_series_ready(data_dir, dependencies, request, provider):
+def ensure_series_ready(data_dir, dependencies, request, provider, *, completion_clock=None):
     incoming, names = series_request(data_dir, dependencies, request)
     scope = incoming["scope"]
     end = instant(request["as_of"]).date()
@@ -62,7 +78,15 @@ def ensure_series_ready(data_dir, dependencies, request, provider):
         response = provider(incoming) if provider else {}
     except (OSError, TimeoutError) as error:
         response = {"gaps": [dict(series=d["series"], reason="fetch_failed",
-                                  required_evidence=f"重新获取 {d['series']}：{error}") for d in dependencies]}
+                                  required_evidence=f"重新获取 {d['series']}（{type(error).__name__}）") for d in dependencies]}
+    freeze_field = "as_of"
+    if request["purpose"] == "RECONSTRUCTED_RESEARCH":
+        # Preserve the click time in the request log. The snapshot can use receipts
+        # acquired during this reconstruction while its historical cutoff stays fixed.
+        request = dict(request)
+        freeze_field = "requested_at"
+    if completion_clock:
+        request[freeze_field] = timestamp(completion_clock())
     if native := response.get("native_observations"):
         append_observations(data_dir, native)
     if request["target_type"] == "stock":
@@ -100,8 +124,11 @@ def ensure_series_ready(data_dir, dependencies, request, provider):
         for member in sorted(candidates):
             scope.append(dict(series="industry_membership", symbol=member, start="1900-01-01", end=str(end)))
             names["industry_membership", member.upper()] = "industry_membership"
+    if completion_clock:
+        request[freeze_field] = timestamp(completion_clock())
     records = _observation_records(response.get("observations", []), request["target_id"], names)
-    material_series, material_rows, unreadable = material_records(request, response)
+    material_series, material_rows, unreadable = material_records(
+        {**request, "requested_at": request["as_of"]} if completion_clock and request["purpose"] == "LIVE_RUN" else request, response)
     scope.append(dict(series=material_series, symbol=request["target_id"],
                       start=min(w["start"] for w in scope), end=str(end)))
     append_observations(data_dir, records + material_rows)
@@ -125,6 +152,13 @@ def ensure_series_ready(data_dir, dependencies, request, provider):
     from roll.v3.research_gaps import classify_gaps, eligible_for_calculation
 
     gaps = classify_gaps(dependencies, selected, response.get("gaps", []), request["as_of"])
+    if request["target_type"] == "stock":
+        from roll.v3.research_stock import disclosure_gap
+        for failure in response.get("gaps", []):
+            if failure["series"] == "stock:financial_disclosure":
+                gaps.append({**disclosure_gap(), **failure, "treatment": "use_dated_prior" if materials else "omit_unavailable",
+                             "latest_period": max((m.get("period_date") or m.get("disclosed_at") for m in materials
+                                                   if m.get("period_date") or m.get("disclosed_at")), default=None)})
     return snapshot, selected, view["coverage"], {**response, "gaps": gaps + unreadable,
                                                 "calculation_rows": eligible_for_calculation(selected, gaps),
                                                 "materials": sorted(materials, key=lambda m: m["id"])}
@@ -150,7 +184,7 @@ def _fetch_industry_windows(data_dir, request, dependencies, scope, received, pr
         response = provider({**request, "dependencies": dependencies, "scope": scope,
                              "missing_sessions": missing, "revision_periods": {}})
     except (OSError, TimeoutError) as error:
-        return {"gaps": [dict(series=d["series"], reason="fetch_failed", required_evidence=str(error))
+        return {"gaps": [dict(series=d["series"], reason="fetch_failed", required_evidence=f"重新获取行业指数（{type(error).__name__}）")
                          for d in dependencies]}
     if native := response.get("native_observations"):
         append_observations(data_dir, native)
@@ -199,6 +233,7 @@ def _observation_records(observations, target_id, names):
                             assumed_available_at=row.get("assumed_available_at"),
                             unit=native_unit, payload={**(row["value"] if series in ("daily_bar", "industry_membership", "adjustment_factor") else
                             {"scenario_value": row["value"]}),
+                            **({"queried_history_start": row["queried_history_start"]} if "queried_history_start" in row else {}),
                             "scenario_unit": row["unit"], "approved_window": row.get("approved_window"), "content_hash": content_hash, "version_hash": version,
                             "basis_version": row["basis_version"], "disclosed_at": row.get("disclosed_at")}))
     return records

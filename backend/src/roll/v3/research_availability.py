@@ -18,7 +18,10 @@ def version_hash(content_hash, row):
     available = row.get("available_at")
     if available:
         available = utc_timestamp(available)
-        if available == utc_timestamp(row["received_at"]):
+        disclosed = row.get("disclosed_at")
+        release = utc_timestamp(session_time(disclosed, 15, 5) if len(disclosed) == 10 else disclosed) if disclosed else None
+        receipt = utc_timestamp(row["received_at"])
+        if available == receipt or (release and available == max(release, receipt)):
             available = "on_receipt"
     return digest([content_hash, bool(row.get("reconstruction_only")), available, evidence])
 

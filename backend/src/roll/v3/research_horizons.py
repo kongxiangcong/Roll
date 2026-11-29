@@ -70,6 +70,8 @@ def calculate_mid(rows, calendar_extension=()):
     dates = [metrics[k]["period_date"] for k in (CREDIT, DEMAND) if k in metrics]
     result = {"series": metrics, "basis_date": max(dates, default=None)}
     result["cpi_minus_ppi"] = paired_spread(series["macro:cpi_yoy"], series["macro:ppi_yoy"], monthly=True)
+    if spread := result["cpi_minus_ppi"]:
+        spread["percentage_points"] = spread["current"] * 100
     result["cn_us_10y_spread"] = paired_spread(series["macro:cn10y"], series["macro:us10y"])
     if series["macro:usd_cny"]:
         fx = series["macro:usd_cny"][-1]
@@ -86,6 +88,8 @@ def statements(history):
 
 
 def paired_spread(left, right, *, monthly=False):
+    if monthly and left and right and left[-1]["period_date"] != right[-1]["period_date"]:
+        return None
     right_dates = {r["period_date"]: r for r in right}
     values = []
     for row in left:
@@ -150,10 +154,25 @@ def horizon_gaps(scenario, metrics):
         elif metric.get("break_reason") == "incomparable_basis":
             gaps.append(dict(series=dep["series"], question=dep["question"], blocking=dep["required"],
                              reason="incomparable_basis", required_evidence=f"导入同口径的{dep['basis']}月度回溯序列"))
+    for interval in metrics.get("membership_gaps", []):
+        gaps.append(dict(series="industry_membership", question="历史申万归属", blocking=False,
+                         reason="incomplete_history", required_evidence=(
+                             f"核实 {interval['start']} 至 {interval['end']} 唯一有效的申万行业归属及成员出处")))
     if metrics.get("pair_gap"):
         gaps.append(dict(series=PE, question="股债估值代理利差", blocking=True, reason=metrics["pair_gap"],
                          required_evidence="补入同一宽基同日同步的 PE_TTM 和单位可核验的十年期国债收益率"))
+    if day := metrics.get("basis_break"):
+        gaps.append(dict(series=PE, question="估值历史分位", blocking=False, reason="incomparable_basis",
+                         required_evidence=f"补入跨越 {day} 口径断点的同口径回溯序列"))
+    if day := metrics.get("unpaired_latest"):
+        gaps.append(dict(series=PE, question="股债估值代理利差", blocking=False, reason="unpaired_dates",
+                         required_evidence=f"补入 {day} 估值与国债收益率的同日读数"))
     erp = metrics.get("erp")
+    if erp:
+        full = erp["full_history"]
+        if full["covered_months"] < full["expected_months"]:
+            gaps.append(dict(series=PE, question="全样本估值分位", blocking=False, reason="incomplete_history",
+                             required_evidence=f"全样本覆盖 {full['covered_months']}/{full['expected_months']} 个月，补入缺月的同日读数"))
     if erp and erp["seven_years"]["percentile"] is None:
         gaps.append(dict(series=PE, question="估值历史分位", blocking=False,
                          reason="source_unconnected", required_evidence="补入七年连续同步、同口径的月末估值和国债收益率"))
@@ -208,9 +227,14 @@ def calculate_long(rows, calendar_extension=()):
     if not pairs:
         return {"pair_gap": "source_unconnected"} if series[PE] and series[CN10Y] else {}
     latest_basis = tuple(r["basis_version"] for r in pairs[-1])
+    pair_date = pairs[-1][0]["period_date"]
+    last_break = max((r["period_date"] for key, basis in zip((PE, CN10Y), latest_basis)
+                      for r in series[key] if r["basis_version"] != basis and r["period_date"] <= pair_date),
+                     default="")
+    latest_date = max(series[PE][-1]["period_date"], series[CN10Y][-1]["period_date"])
     samples = []
     for pe, rate in pairs:
-        if tuple(r["basis_version"] for r in (pe, rate)) != latest_basis:
+        if pe["period_date"] <= last_break:
             continue
         if pe["unit"] not in ("倍", "multiple", "ratio", "x") or not pe["value"]:
             continue
@@ -235,6 +259,7 @@ def calculate_long(rows, calendar_extension=()):
     readings = {key: {k: series[key][-1][k] for k in ("value", "unit", "period_date", "basis_version")}
                 for key in (*RISK, VALUATION+"pb", VALUATION+"roe") if series[key]}
     return {"basis_date": period, "valuation_variants": variants, "other_readings": readings,
+            "basis_break": last_break or None, "unpaired_latest": latest_date if latest_date > period else None,
             "plans": statements(series["policy:plan"]),
             "erp": dict(period_date=period, components=price_earnings_components(series, samples, latest_basis[0]) if consecutive else None, ep=ep, y10y=y, current=ep-y,
                         change=delta_ep + negative_delta if delta_ep is not None else None,

@@ -67,9 +67,10 @@ def market_question(question):
 
 class ResearchService:
     def __init__(self, data_dir, provider=None, executor=None, clock=instant, *, executor_name=None, timeout=180,
-                 scenarios=None, runner=None, start_acquisition=None):
+                 scenarios=None, runner=None, start_acquisition=None, submit_sync=None):
         self.data_dir = data_dir
         self.start_acquisition = start_acquisition
+        self.submit_sync = submit_sync
         self.provider = provider
         self.runner = runner if runner is not None else scenario_runner(data_dir)
         self.executor = executor if executor is not None else select_harness(data_dir, executor_name, timeout) or OfflineExecutor()
@@ -82,9 +83,11 @@ class ResearchService:
             ensure_schema(db, SCHEMA)
             yield db
 
-    def run(self, *, target_type, target_id, as_of, scenario_id=None, question=None,
+    def run(self, *, target_type, target_id, as_of=None, scenario_id=None, question=None,
             purpose="LIVE_RUN", refresh_range=None, thread_kind=None, request_id=None, background: bool = False,
             followup_id=None):
+        completion_clock = self.clock if (as_of is None and purpose == "LIVE_RUN") or purpose == "RECONSTRUCTED_RESEARCH" else None
+        as_of = as_of or self.clock()
         followup = None
         if followup_id:
             from roll.v3.research_tasks import public_review_followup
@@ -94,17 +97,29 @@ class ResearchService:
                 raise ValueError("复盘线索与研究标的或截止时点不符")
         return self._run(target_type=target_type, target_id=target_id, as_of=as_of, scenario_id=scenario_id,
                          question=(question or "").strip() or None, purpose=purpose, refresh_range=refresh_range, thread_kind=thread_kind,
-                         request_id=request_id, provider=self.provider, background=background, followup=followup)
+                         request_id=request_id, provider=self.provider, background=background, followup=followup, completion_clock=completion_clock)
 
     def sync(self, *, as_of=None, target_id="CN", purpose="LIVE_RUN", etf=None):
         from roll.v3.research_sync import prepare_sync
         initial_cutoff = timestamp(as_of or self.clock())
         request = dict(intent="sync", target_type="market", target_id=target_id, as_of=initial_cutoff,
                        purpose=purpose, request_id=identity("sync"), requested_at=timestamp(self.clock()))
-        report, provider = prepare_sync(self, request)
+        if etf:
+            request["etf"] = etf
+        completion_clock = self.clock if as_of is None and purpose == "LIVE_RUN" else None
+        report, provider = prepare_sync(self, request, acquire=self.submit_sync is None,
+                                        completion_clock=completion_clock)
+        cutoff = timestamp(completion_clock()) if completion_clock else initial_cutoff
         layers = {}
         for scenario_id in ("market_long", "market_mid", "market_short"):
-            outcome = self._run(target_type="market", target_id=target_id, scenario_id=scenario_id, as_of=initial_cutoff,
+            if self.submit_sync:
+                head = self.current(target_id, scenario_id, purpose, as_of=cutoff)
+                layers[scenario_id] = dict(scenario_id=scenario_id, status="pending",
+                    decision_reason="awaiting_acquisition", request=request, check_id=None, attempt_id=None,
+                    result_id=head["result_id"] if head else None, basis_date=head["basis_date"] if head else None,
+                    precomputed_metrics=head["precomputed_metrics"] if head else {})
+                continue
+            outcome = self._run(target_type="market", target_id=target_id, scenario_id=scenario_id, as_of=cutoff,
                                 purpose=purpose, request_id=request["request_id"], provider=provider, background=True)
             with self.database() as db:
                 layers[scenario_id] = layer_status(db, request["request_id"], scenario_id, outcome)
@@ -117,8 +132,29 @@ class ResearchService:
             report.update(self.start_acquisition(symbols=list(report["stock_status"]), etf=etf, on_complete=recheck))
         receipt = {**report, "request_id": request["request_id"], "as_of": request["as_of"],
                    "target_id": target_id, "purpose": purpose, "layers": layers}
+        if self.submit_sync:
+            receipt["acquisition"] = {"status": "running"}
         with self.database(write=True) as db:
             db.execute("INSERT INTO research_sync_receipt VALUES (?,?)", (request["request_id"], json_text(receipt)))
+        if self.submit_sync:
+            def acquire():
+                updated = dict(receipt)
+                try:
+                    reports, prefetched = prepare_sync(self, request, completion_clock=completion_clock)
+                    updated.update(reports)
+                    end = completion_clock() if completion_clock else initial_cutoff
+                    outcomes = self._run(target_type="market", target_id=target_id, as_of=end, purpose=purpose,
+                                         request_id=request["request_id"], provider=prefetched, background=True)
+                    with self.database() as db:
+                        updated["layers"] = {o["scenario_id"]: layer_status(db, request["request_id"], o["scenario_id"], o)
+                                             for o in outcomes}
+                    updated["acquisition"] = {"status": "done"}
+                except Exception as error:
+                    updated["acquisition"] = {"status": "error", "error": type(error).__name__}
+                with self.database(write=True) as db:
+                    db.execute("UPDATE research_sync_receipt SET record=? WHERE request_id=?",
+                               (json_text(updated), request["request_id"]))
+            self.submit_sync(acquire)
         return receipt
 
     def sync_receipt(self, request_id, *, include_rechecks=False):
@@ -141,7 +177,7 @@ class ResearchService:
         return self.attempt(attempt_id)
 
     def _run(self, *, target_type, target_id, as_of, scenario_id=None, question=None,
-             purpose="LIVE_RUN", refresh_range=None, thread_kind=None, request_id=None, provider, background=False, followup=None):
+             purpose="LIVE_RUN", refresh_range=None, thread_kind=None, request_id=None, provider, background=False, followup=None, completion_clock=None):
         request_id = request_id or identity("request")
         thread_kind = thread_kind or ("adhoc" if question else "canonical")
         cross_horizon = False
@@ -150,7 +186,7 @@ class ResearchService:
         if scenario_id is None and target_type == "market":
             return [self._run(target_type=target_type, target_id=target_id, as_of=as_of, scenario_id=layer,
                              purpose=purpose, question=question, refresh_range=refresh_range,
-                             request_id=request_id, thread_kind=thread_kind, provider=provider, background=background)
+                             request_id=request_id, thread_kind=thread_kind, provider=provider, background=background, completion_clock=completion_clock)
                     for layer in ("market_long", "market_mid", "market_short")]
         if thread_kind not in ("canonical", "adhoc"):
             raise ValueError("未知研究线程类型")
@@ -181,12 +217,13 @@ class ResearchService:
             extra_dependencies = upstream_dependencies(self, active)
             dependencies = dependencies + extra_dependencies
         snapshot, rows, coverage, response = ensure_series_ready(
-            self.data_dir, dependencies, request, provider)
+            self.data_dir, dependencies, request, provider, completion_clock=completion_clock)
         metrics = scenario.calculate(response["calculation_rows"], snapshot["calendar_extension"])
         methods = dict(calc_version=scenario.calc_version, prompt_version=scenario.prompt_version,
                        executor_model_id=getattr(self.executor, "model_id", "offline@v1"))
         gaps = response["gaps"] + horizon_gaps(scenario, metrics)
-        if target_type == "stock" and not any(financial_sections(response["materials"])):
+        if (target_type == "stock" and not any(financial_sections(response["materials"]))
+                and not any(g["series"] == "stock:financial_disclosure" for g in gaps)):
             gaps.append(disclosure_gap())
         if target_type == "stock":
             previous = current_stock

@@ -35,7 +35,7 @@ def _breadth(record):
     members = set(pool["members"])
     changes = [bar["close"] - bar["pre_close"] for symbol, bar in pool["bars"].items()
                if symbol in members and bar.get("pre_close") and bar.get("close")
-               and bar.get("trading_status") != "suspended"]
+               and bar.get("trading_status", "trading") == "trading"]
     return {"period_date": record["period_date"], "pool": pool["pool"], "expected_count": len(members),
             "effective_count": len(changes),
             "advancing_share": sum(x > 0 for x in changes) / len(changes) if changes else None,
@@ -183,5 +183,5 @@ def short_findings(public):
     financing = metrics.get("financing")
     if financing:
         fact("market:margin_buy", "融资", f"{financing['period_date']} 融资买入占比 {financing['buy_share']:.1%}，"
-             f"近一年可见样本分位 {financing['percentile']:.1%}。")
+             f"近一年覆盖 {financing['covered_sessions']} 个交易日，样本分位 {financing['percentile']:.1%}。")
     return findings

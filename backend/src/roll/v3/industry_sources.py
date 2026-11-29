@@ -1,5 +1,6 @@
 """Normalize the publisher's industrial-metals index and membership captures."""
 
+from contextlib import nullcontext
 from datetime import datetime, time
 import json
 import ssl
@@ -27,14 +28,14 @@ MEMBERSHIP_FIELDS = (
 )
 
 
-def fetch_shenwan(ca_file=None):
+def fetch_shenwan(ca_file=None, *, client=None, index_code="801055"):
     """Fetch the publisher's separate quote and membership datasets."""
     verification = ssl.create_default_context(cafile=ca_file) if ca_file else True
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                              "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36"}
-    with httpx.Client(headers=headers, verify=verification, timeout=20) as client:
+    with (nullcontext(client) if client is not None else httpx.Client(headers=headers, verify=verification, timeout=20)) as client:
         def capture(route, **params):
-            response = client.get(f"{SHENWAN}/{route}/", params={"swindexcode": "801055", **params})
+            response = client.get(f"{SHENWAN}/{route}/", params={"swindexcode": index_code, **params})
             response.raise_for_status()
             return {"received_at": datetime.now(SHANGHAI).isoformat(),
                     "data": json.loads(response.content, parse_float=str)}

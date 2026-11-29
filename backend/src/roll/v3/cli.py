@@ -30,6 +30,8 @@ def parser():
     register_entitlement_commands(commands)
     register_execution_commands(commands)
     research = register_research_commands(commands)
+    from roll.v3.research_cli import register_scenarios
+    register_scenarios(research)
     register_market_research(research)
     register_task_commands(research)
     register_strategy(commands)
@@ -45,8 +47,11 @@ def parser():
     return root
 
 
-def run(argv=None, *, data_dir=None):
+def run(argv=None, *, data_dir=None, research_provider=None, scenario_executor=None, clock=None, transport=None):
     args = parser().parse_args(argv)
+    args.research_options = dict(research_provider=research_provider, executor=scenario_executor, transport=transport)
+    if clock is not None:
+        args.research_options["clock"] = clock
     return args.handler(args, args.data_dir or data_dir or data_directory())
 
 
@@ -58,6 +63,8 @@ def main(argv=None):
         return 2
     if result is not None:
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
+        if isinstance(result, dict) and result.get("operation") == "verify-sources" and result["status"] == "not_passed":
+            return 1
     return 0
 
 

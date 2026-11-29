@@ -1,0 +1,262 @@
+import json
+
+import httpx
+import pytest
+
+from roll.v3.cli import run
+
+PE = "valuation:000300.SH:pe_ttm"
+RATE = "macro:cn10y"
+NOW = "2026-11-27T17:30:00+08:00"
+
+
+def verify(path, handler, *args):
+    return run(["research", "verify-sources", *args], data_dir=path,
+               clock=lambda: NOW, transport=httpx.MockTransport(handler))
+
+
+def test_scoped_retry_records_real_response_and_delivered_input(tmp_path):
+    requests = []
+
+    def upstream(request):
+        assert request.url.host == "www.csindex.com.cn"
+        requests.append(dict(request.url.params))
+        return httpx.Response(200, json={"data": [
+            {"tradeDate": "20240123", "indexCode": "000300", "peg": 20}]})
+
+    report = verify(tmp_path, upstream, "--source", PE, "--start", "2024-01-01", "--end", "2024-01-31")
+    assert requests and all(p["startDate"] == "20240101" and p["endDate"] == "20240131" for p in requests)
+    assert set(report["sources"]) == {PE}
+    receipt = report["sources"][PE]
+    assert receipt["http"][0]["status_code"] == 200
+    assert receipt["http"][0]["sha256"]
+    assert receipt["parsed"]["sample"]["unit"] == "倍"
+    assert receipt["parsed"]["sample"]["value"] == 20
+    assert receipt["parsed"]["coverage"] == ["2024-01-23", "2024-01-23"]
+    assert receipt["deliveries"][0]["selected_count"] == 1
+    assert receipt["deliveries"][0]["snapshot_id"]
+    assert report["status"] == "passed"
+    assert report["long_pair_status"] == "not_passed"
+    assert report["idempotence"]["unchanged"]
+    assert not list(tmp_path.glob("*.sqlite*"))
+
+
+@pytest.mark.parametrize("fault,code", [("timeout", None), ("unreachable", None), ("rate_limit", 429),
+                                        ("challenge", 200), ("malformed", 200)])
+def test_partial_failure_preserves_other_source_and_retry_can_recover(tmp_path, fault, code):
+    hosts = []
+
+    def upstream(request):
+        hosts.append(request.url.host)
+        if request.url.host == "www.csindex.com.cn":
+            day = request.url.params["startDate"]
+            return httpx.Response(200, json={"data": [{"tradeDate": day, "indexCode": "000300", "peg": 20}]})
+        assert request.url.host == "yield.chinabond.com.cn"
+        if fault == "timeout":
+            raise httpx.ReadTimeout("very-secret-token", request=request)
+        if fault == "unreachable":
+            raise httpx.ConnectError("very-secret-token", request=request)
+        if fault == "rate_limit":
+            return httpx.Response(429, text="very-secret-token")
+        if fault == "challenge":
+            return httpx.Response(200, text="<html>验证码 very-secret-token</html>")
+        return httpx.Response(200, text="<table><tr><td>very-secret-token</td></tr></table>")
+
+    dates = ["--start", "2026-10-01", "--end", "2026-10-31"]
+    report = verify(tmp_path, upstream, "--source", "csindex", "--source", "chinabond", *dates)
+    assert "very-secret-token" not in json.dumps(report)
+    assert report["sources"][RATE]["status"] == "fetch_failed"
+    assert report["sources"][RATE]["http"][0]["status_code"] == code
+    assert report["sources"][RATE]["gaps"][0]["required_evidence"]
+    assert report["sources"][PE]["parsed"]["count"] == 1
+    assert report["status"] == "not_passed"
+    if fault in {"rate_limit", "challenge"}:
+        assert hosts.count("yield.chinabond.com.cn") == 1
+
+    def recovered(request):
+        assert request.url.host == "yield.chinabond.com.cn"
+        return httpx.Response(200, text="<table><tr><th>曲线名称</th><th>日期</th><th>10年</th></tr>"
+                              "<tr><td>中债国债收益率曲线</td><td>2026-10-01</td><td>2</td></tr></table>")
+
+    retry = verify(tmp_path, recovered, "--source", RATE, *dates)
+    assert retry["sources"][RATE]["parsed"]["sample"]["value"] == .02
+    assert retry["long_pair"]["covered_months"] == 1
+    assert retry["status"] == "passed"
+    assert retry["long_pair_status"] == "not_passed"
+
+
+def test_disclosure_retry_scopes_stock_and_publication_interval(tmp_path):
+    from urllib.parse import parse_qs
+
+    posts = []
+
+    def upstream(request):
+        if request.url.path.endswith("/szse_stock.json"):
+            return httpx.Response(200, json={"stockList": [{"code": "600000", "orgId": "org-1"}]})
+        assert request.url.path.endswith("/hisAnnouncement/query")
+        fields = parse_qs(request.content.decode())
+        assert fields["stock"] == ["600000,org-1"]
+        posts.append(fields["seDate"])
+        return httpx.Response(200, json={"announcements": [], "hasMore": False})
+
+    report = verify(tmp_path, upstream, "--source", "disclosure", "--symbol", "600000.SH",
+                    "--start", "2025-09-01", "--end", "2025-09-30")
+    assert posts and all(window == ["2025-09-01~2025-09-30"] for window in posts)
+    assert report["sources"]["stock:financial_disclosure"]["deliveries"]
+    assert report["status"] == "not_passed"
+
+
+def test_full_cli_acquisition_total_loss_keeps_every_result_and_optional_gap(tmp_path, monkeypatch):
+    monkeypatch.setenv("FUYAO_API_KEY", "sample-api-credential")
+    monkeypatch.setenv("TUSHARE_TOKEN", "sample-post-credential")
+    calls = []
+
+    def upstream(request):
+        calls.append(request)
+        return httpx.Response(403, json={"error": "sample-api-credential sample-post-credential"})
+
+    report = verify(tmp_path, upstream, "--start", "2026-11-24", "--end", "2026-11-26")
+    assert report["status"] == "not_passed"
+    assert set(report["idempotence"]["passes"][0]["results"]) == {
+        "market_short", "market_mid", "market_long", "stock_initial", "stock_recheck"}
+    assert "sample-api-credential" not in json.dumps(report)
+    assert "sample-post-credential" not in json.dumps(report)
+    assert next(r for r in calls if r.url.host == "api.tushare.pro").content.count(b"sample-post-credential")
+    assert report["sources"]["macro:us10y"]["status"] == "source_unconnected"
+    assert any(event["inputs"].get("thscode") for rec in report["sources"].values() for event in rec["http"])
+    assert report["sources"]["daily_bar"]["stopped_sources"]
+    assert report["sources"]["daily_bar"]["deliveries"][0]["selected_count"] == 0
+    assert "daily_bar" in report["required_failures"]
+
+
+def test_future_release_cannot_claim_consumption_from_cached_earlier_period(tmp_path):
+    key = "macro:cpi_yoy"
+    publication = ["2026-09-12"]
+    value = [0.2]
+    def upstream(req):
+        assert req.url.host == "www.stats.gov.cn"
+        if req.url.path.endswith("/index.html"):
+            return httpx.Response(200, text='<a href="aug.html">2026年8月份居民消费价格同比上涨</a>')
+        if req.url.path.endswith("aug.html"):
+            return httpx.Response(200, text=f'<meta name="PubDate" content="{publication[0]}">'
+                                  f'全国居民消费价格同比上涨{value[0]}%。')
+        return httpx.Response(404)
+
+    args = ("--source", key, "--start", "2026-08-01", "--end", "2026-08-31")
+    first = verify(tmp_path, upstream, *args)
+    assert first["sources"][key]["deliveries"][0]["selected_count"] == 1
+    publication[0], value[0] = "2026-11-30", 0.9
+    retry = verify(tmp_path, upstream, *args)
+    receipt = retry["sources"][key]
+    assert receipt["parsed"]["sample"]["value"] == .9
+    assert receipt["deliveries"][0]["latest_selected"] == "2026-08-31"
+    assert receipt["deliveries"][0]["selected_count"] == 0
+    assert receipt["status"] == "not_yet_published"
+
+
+def test_scoped_pair_passes_when_full_seven_years_are_consumed(tmp_path):
+    from test_public_research_long import LongHistory
+
+    history = LongHistory()
+    report = verify(tmp_path, history.request, "--source", "csindex", "--source", "chinabond",
+                    "--start", "2018-01-01", "--end", "2025-12-31")
+    assert report["status"] == "passed"
+    assert report["long_pair"]["covered_months"] == 84
+    assert report["sources"][PE]["parsed"]["count"] == 96
+    assert any(r["cited_count"] > 0 for r in report["sources"][PE]["deliveries"])
+    assert report["idempotence"]["unchanged"]
+    narrow = verify(tmp_path, history.request, "--source", "csindex", "--source", "chinabond",
+                    "--start", "2025-12-01", "--end", "2025-12-31")
+    assert narrow["status"] == "not_passed"
+    assert narrow["long_pair"]["covered_months"] == 1
+    assert narrow["delivered_long_pair"]["covered_months"] == 84
+
+
+def test_console_unconnected_source_has_json_receipt_and_failing_exit_status(tmp_path, capsys, monkeypatch):
+    from roll.v3.cli import main
+
+    monkeypatch.setenv("ROLL_ENV", "production")
+    status = main(["--data-dir", str(tmp_path), "research", "verify-sources", "--source", "risk:epu"])
+    assert json.loads(capsys.readouterr().out)["status"] == "not_passed"
+    assert status != 0
+
+
+def test_stock_recheck_consumes_newly_readable_material_then_reuses_result(tmp_path, monkeypatch):
+    from roll.v3.storage import instant
+
+    monkeypatch.setenv("FUYAO_API_KEY", "fixture-credential")
+    read = []
+    def upstream(req):
+        path = req.url.path
+        if path.endswith("adjustment-factors"):
+            return httpx.Response(200, json={"code": 0, "data": {"item": []}})
+        if path.endswith("/prices/historical"):
+            return httpx.Response(200, json={"code": 0, "data": {"item": [
+                dict(date_ms=int(instant(day).timestamp()*1000), open_price=10, high_price=11,
+                     low_price=9, close_price=10, turnover=3000, volume=50)
+                for day in ("2026-11-25", "2026-11-26")]}})
+        if path.endswith("szse_stock.json"):
+            return httpx.Response(200, json={"stockList": [{"code": "600362", "orgId": "org"}]})
+        if path.endswith("/hisAnnouncement/query"):
+            return httpx.Response(200, json={"hasMore": False, "announcements": [
+                dict(secCode="600362", announcementId="jc", announcementTitle="2026年第三季度报告",
+                     announcementTime=int(instant("2026-11-25").timestamp()*1000), adjunctUrl="jc.html?access_token=temporary-download-credential")]})
+        assert path == "/jc.html"
+        read.append(path)
+        markup = "<table><tr><th>分产品</th><th>营业收入（万元）</th></tr><tr><td>自产精矿</td><td>123</td></tr></table>"
+        return httpx.Response(200, text="%PDF-1.4" if len(read) == 1 else markup)
+
+    report = verify(tmp_path, upstream, "--source", "daily_bar", "--source", "disclosure",
+                    "--start", "2026-11-25", "--end", "2026-11-26")
+    assert "temporary-download-credential" not in json.dumps(report)
+    assert report["sources"]["daily_bar"]["status"] == "obtained"
+    deliveries = report["sources"]["stock:financial_disclosure"]["deliveries"]
+    assert deliveries[0]["scenario"] == "stock_initial"
+    assert not deliveries[0]["selected_count"]
+    assert any(d["scenario"] == "stock_recheck" and d["selected_count"] == 1 for d in deliveries)
+    assert report["idempotence"]["unchanged"]
+
+
+def test_historical_margin_retry_queries_requested_session_with_current_receipt_time(tmp_path):
+    from roll.v3.etf_sources import BROWSER
+
+    queried = []
+    def upstream(req):
+        assert req.headers["User-Agent"] == BROWSER
+        assert req.extensions["timeout"]["read"] == 20
+        assert req.url.host == "query.sse.com.cn"
+        queried.append(req.url.params["detailsDate"])
+        return httpx.Response(200, json={"result": []})
+
+    verify(tmp_path, upstream, "--source", "margin", "--start", "2024-01-23", "--end", "2024-01-23")
+    assert set(queried) == {"20240123"}
+
+
+def test_test_environment_requires_injected_transport_before_http_or_sqlite(tmp_path):
+    with pytest.raises(ValueError, match="ROLL_ENV=test"):
+        run(["research", "verify-sources", "--source", "csindex"], data_dir=tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("code, expected", [(3002, "obtained"), (0, "obtained"), (5001, "fetch_failed"),
+                                            (None, "fetch_failed")])
+def test_factor_receipt_requires_a_successfully_parsed_event_window(tmp_path, monkeypatch, code, expected):
+    monkeypatch.setenv("FUYAO_API_KEY", "fixture")
+    key = "adjustment_factor"
+
+    def upstream(req):
+        if req.url.path.endswith("/adjustment-factors"):
+            assert req.url.params["thscode"] == "600362.SH"
+            return httpx.Response(200, json={"code": code, "data": {"item": []}})
+        return httpx.Response(200, json={"code": 0, "data": {"item": []}})
+
+    # A weekend-only window has no requested trading sessions.
+    start, end = ("2026-11-21", "2026-11-22") if code is None else ("2026-10-01", "2026-11-26")
+    report = verify(tmp_path, upstream, "--source", key, "--start", start, "--end", end)
+    receipt = report["sources"][key]
+    assert bool(receipt["http"]) == (code is not None)
+    assert receipt["status"] == expected
+    assert receipt["parsed"]["count"] == 0
+    if expected == "obtained":
+        assert report["status"] == "passed"
+        assert receipt["gaps"] == []

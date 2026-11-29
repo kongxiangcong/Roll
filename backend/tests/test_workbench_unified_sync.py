@@ -45,11 +45,10 @@ def test_every_view_submits_only_the_topbar_sync_and_preserves_etf_context(tmp_p
     def source(request):
         assert release.wait(12)
         return httpx.Response(503)
-    real_client = httpx.Client
-    monkeypatch.setattr(httpx, "Client", lambda: real_client(transport=httpx.MockTransport(source)))
     monkeypatch.setenv("ROLL_ENV", "test")
     monkeypatch.setenv("FUYAO_API_KEY", "fixture")
-    app = create_app(tmp_path, research_provider=lambda _: {}, clock=lambda: "2026-11-27T18:00:00+08:00")
+    app = create_app(tmp_path, research_provider=lambda _: {}, transport=httpx.MockTransport(source),
+                     clock=lambda: "2026-11-27T18:00:00+08:00")
     with workbench_browser(app) as (page, _):
         for view in ("overview", "decision/600362.SH", "lab", "market/watchlist", "market/industry", "market/etf"):
             page.goto("http://roll.test/#" + view)

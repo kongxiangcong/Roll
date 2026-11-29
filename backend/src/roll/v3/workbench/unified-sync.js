@@ -44,20 +44,43 @@ export function mountSync({ api, notify, refreshReports, formatTime, etfView }) 
     }
   }
 
+  async function publicStatus(version, id) {
+    if (version !== generation) return;
+    try {
+      const receipt = await api("/api/research/results", { params: { request_id: id } });
+      if (receipt.acquisition.status === "running") {
+        paint("公开数据后台刷新中", true);
+        setTimeout(() => publicStatus(version, id), 800);
+        return;
+      }
+      updateReminders(receipt);
+      paint(receipt.acquisition.status === "done" ? "已同步" : "公开数据同步失败");
+      refresh();
+      refreshHistory();
+    } catch {
+      paint("公开数据状态不可用");
+    }
+  }
+
+  function updateReminders(receipt) {
+    reminders = Object.entries(receipt.stock_status)
+      .filter(([, item]) => item.new_disclosure || item.stale_by_upstream)
+      .map(([symbol, item]) => [symbol, item.new_disclosure && "新披露", item.stale_by_upstream && "上游依据变化"]
+        .filter(Boolean).join(" ")).join(" · ");
+  }
+
   button.addEventListener("click", async () => {
     const version = ++generation;
     paint("正在更新报表", true);
     try {
       const etf = etfView() && selectedEtfSync();
       const receipt = await api("/api/research/sync", { method: "POST", body: etf ? { etf } : {} });
-      reminders = Object.entries(receipt.stock_status)
-        .filter(([, item]) => item.new_disclosure || item.stale_by_upstream)
-        .map(([symbol, item]) => [symbol, item.new_disclosure && "新披露", item.stale_by_upstream && "上游依据变化"]
-          .filter(Boolean).join(" ")).join(" · ");
+      updateReminders(receipt);
       paint("报表已更新");
       refreshHistory();
       status.title = formatTime(receipt.as_of);
       refresh();
+      if (receipt.acquisition) publicStatus(version, receipt.request_id);
       const jobs = Object.keys(endpoints).filter(job => receipt[job]);
       if (jobs.length) nativeStatus(version, jobs, jobs);
     } catch (error) {
@@ -74,7 +97,7 @@ function syncHistory(api, formatTime) {
   const selector = details.querySelector("select");
   const log = details.querySelector("[role=status]");
   const horizons = { market_long: "长期", market_mid: "中期", market_short: "短期" };
-  const reasons = { baseline: "首次研究", reused: "沿用原结论", revised_rerun: "原数据修订",
+  const reasons = { awaiting_acquisition: "等待公开采集", baseline: "首次研究", reused: "沿用原结论", revised_rerun: "原数据修订",
     partial_rerun: "输入已更新", insufficient_evidence: "核心依据不足", method_upgrade_rerun: "方法更新",
     single_flight: "已有相同研究在执行", fetch_failed: "获取失败", retry_frozen: "重试冻结输入" };
 

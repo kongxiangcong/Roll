@@ -1,7 +1,8 @@
 """Bounded ETF share and unit NAV acquisition from the exchanges and Fuyao."""
 
 from collections import defaultdict
-from datetime import date, datetime, timedelta, timezone
+from contextlib import nullcontext
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, localcontext
 from io import BytesIO
 import json
@@ -17,7 +18,7 @@ from roll.v3.etf_observations import ETF_UNITS, etf_symbol, exchange_source
 from roll.v3.market import LIVE_RUN, append_observations, available_dates
 from roll.v3.market_sources import FUYAO, _get as get_fuyao
 from roll.market.calendar import extended_sessions
-from roll.v3.storage import database, SHANGHAI, sessions
+from roll.v3.storage import database, SHANGHAI, sessions, instant
 
 
 SSE_URL = 'https://query.sse.com.cn/commonQuery.do'
@@ -51,12 +52,12 @@ def _observation(*, source, series, symbol, day, raw_date, raw_value, raw_unit,
             'received_at': received, 'quality': quality, 'payload': payload}
 
 
-def _sse_shares(client, day, symbols):
+def _sse_shares(client, day, symbols, clock):
     response = client.get(SSE_URL, params={'isPagination': 'false', 'sqlId': SSE_QUERY, 'STAT_DATE': day},
                           headers={'Referer': 'https://www.sse.com.cn/', 'User-Agent': BROWSER},
                           timeout=20)
     response.raise_for_status()
-    received = datetime.now(timezone.utc)
+    received = clock()
     payload = json.loads(response.content, parse_float=Decimal)
     if payload.get('actionErrors') or not isinstance(payload.get('result'), list):
         raise ValueError('上交所基金规模表响应异常')
@@ -115,14 +116,14 @@ def _szse_table(content):
             raise ValueError('深交所基金规模表缺少表头')
 
 
-def _szse_shares(client, missing):
+def _szse_shares(client, missing, clock):
     days = sorted(set().union(*missing.values()))
     params = {'SHOWTYPE': 'xlsx', 'CATALOGID': 'scsj_fund_jjgm', 'TABKEY': 'tab1',
               'txtStart': days[0], 'txtEnd': days[-1], 'jjlb': 'ETF'}
     response = client.get(SZSE_URL, params=params, headers={'Referer': SZSE_PAGE, 'User-Agent': BROWSER},
                           timeout=20)
     response.raise_for_status()
-    received = datetime.now(timezone.utc)
+    received = clock()
     for raw_date, code, raw_value in _szse_table(response.content):
         symbol = code.zfill(6) + '.SZ'
         if symbol not in missing:
@@ -136,7 +137,7 @@ def _szse_shares(client, missing):
                            evidence='深交所 ETF 基金规模日频原表，日期 / 基金规模(份)')
 
 
-def _fuyao_nav(client, token, symbol, days, today):
+def _fuyao_nav(client, token, symbol, days, today, clock):
     age = (today - date.fromisoformat(min(days))).days
     period = next((period for limit, period in NAV_RANGES if age <= limit), None)
     if not period:
@@ -145,7 +146,7 @@ def _fuyao_nav(client, token, symbol, days, today):
         raise ValueError('FUYAO_API_KEY 未配置')
     params = {'range': period, 'nav_type': 'unit'}
     data = get_fuyao(client, token, NAV_PATH, symbol, params)
-    received = datetime.now(timezone.utc)
+    received = clock()
     ref = httpx.URL(FUYAO + NAV_PATH, params={'thscode': symbol, **params})
     for item in data['item']:
         raw_date = item['nav_date']
@@ -158,7 +159,7 @@ def _fuyao_nav(client, token, symbol, days, today):
                            evidence='扶摇历史单位净值，nav_date / unit_nav（元/份）')
 
 
-def _record_result(data_dir, rows, expected, error=None):
+def _records(rows, expected, error=None):
     by_key = defaultdict(list)
     for row in rows:
         by_key[row['symbol'], row['trade_date']].append(row)
@@ -176,10 +177,51 @@ def _record_result(data_dir, rows, expected, error=None):
         if row['quality'] != 'usable':
             gaps.append({'symbol': symbol, 'trade_date': day, 'error': row['quality']})
         observations.append(row)
-    return append_observations(data_dir, observations)['appended'], gaps
+    return observations, gaps
 
 
-def sync_etf_market(data_dir, *, symbols, start, end, refresh=False, on_progress=None):
+def fetch_etf_fields(client, missing, *, clock=instant):
+    """Yield native observations and field gaps, stopping a failed upstream for this batch."""
+    shares, nav = missing['etf_shares'], missing['etf_nav']
+    sse = defaultdict(list)
+    for symbol, days in shares.items():
+        if exchange_source(symbol) == 'sse':
+            for day in sorted(days):
+                sse[day].append(symbol)
+    szse = {symbol: days for symbol, days in shares.items() if exchange_source(symbol) == 'szse' and days}
+    operations = [('sse', 'etf_shares', _sse_shares(client, day, codes, clock),
+                   [(symbol, day) for symbol in codes]) for day, codes in sorted(sse.items())]
+    if szse:
+        operations.append(('szse', 'etf_shares', _szse_shares(client, szse, clock),
+                           [(symbol, day) for symbol, days in szse.items() for day in sorted(days)]))
+    stopped = {}
+    if any(nav.values()):
+        try:
+            load_runtime_environment()
+            token = os.environ.get('FUYAO_API_KEY')
+        except ValueError:
+            token = None
+        if not token:
+            stopped['fuyao'] = 'FUYAO_API_KEY 未配置'
+        for symbol, days in nav.items():
+            if days:
+                rows = _fuyao_nav(client, token, symbol, days, instant(clock()).date(), clock)
+                operations.append(('fuyao', 'etf_nav', rows, [(symbol, day) for day in sorted(days)]))
+    for source, series, stream, expected in operations:
+        rows = []
+        if source not in stopped:
+            try:
+                rows = list(stream)
+            except httpx.HTTPStatusError as error:
+                stopped[source] = f'HTTP {error.response.status_code}'
+            except (ValueError, KeyError, TypeError, IndexError, AttributeError, httpx.HTTPError,
+                    BadZipFile, ElementTree.ParseError) as error:
+                stopped[source] = type(error).__name__
+        records, gaps = _records(rows, expected, stopped.get(source))
+        yield source, series, len(expected), records, gaps
+
+
+def sync_etf_market(data_dir, *, symbols, start, end, refresh=False, on_progress=None, client=None):
     """Acquire missing observations and freeze even when a requested field is late."""
     now = datetime.now(SHANGHAI)
     left, right = date.fromisoformat(start), date.fromisoformat(end)
@@ -203,11 +245,6 @@ def sync_etf_market(data_dir, *, symbols, start, end, refresh=False, on_progress
             )
             missing[series][symbol] = set(expected_days) - available
 
-    shares = missing['etf_shares']
-    nav = missing['etf_nav']
-    sse = {day: sorted(symbol for symbol in symbols if exchange_source(symbol) == 'sse' and day in shares[symbol])
-           for day in share_days}
-    szse = {symbol: days for symbol, days in shares.items() if exchange_source(symbol) == 'szse' and days}
     failures = []
     appended = 0
     fields = {}
@@ -233,45 +270,11 @@ def sync_etf_market(data_dir, *, symbols, start, end, refresh=False, on_progress
         publish()
 
     publish()
-    if any(sse.values()) or szse or any(nav.values()):
-        token = None
-        token_error = None
-        if any(nav.values()):
-            try:
-                load_runtime_environment()
-                token = os.environ.get('FUYAO_API_KEY')
-            except ValueError as error:
-                token_error = str(error)
-        with httpx.Client() as client:
-            operations = []
-            for day, codes in sse.items():
-                if codes:
-                    operations.append(('sse', 'etf_shares', _sse_shares(client, day, codes),
-                                       [(symbol, day) for symbol in codes]))
-            if szse:
-                operations.append(('szse', 'etf_shares', _szse_shares(client, szse),
-                                   [(symbol, day) for symbol, dates in szse.items() for day in sorted(dates)]))
-            for symbol, dates in nav.items():
-                if not dates:
-                    continue
-                if token_error:
-                    record_progress('fuyao', 'etf_nav', len(dates), [
-                        {'symbol': symbol, 'trade_date': day, 'error': token_error} for day in sorted(dates)
-                    ])
-                    continue
-                operations.append(('fuyao', 'etf_nav', _fuyao_nav(client, token, symbol, dates, now.date()),
-                                   [(symbol, day) for day in sorted(dates)]))
-            for source, series, rows, expected in operations:
-                acquired = []
-                failure = None
-                try:
-                    acquired.extend(rows)
-                except (ValueError, KeyError, TypeError, IndexError, httpx.HTTPError, BadZipFile,
-                        ElementTree.ParseError) as error:
-                    failure = str(error)
-                stored, gaps = _record_result(data_dir, acquired, expected, failure)
-                appended += stored
-                record_progress(source, series, len(expected), gaps)
+    if any(any(fields.values()) for fields in missing.values()):
+        with (nullcontext(client) if client is not None else httpx.Client()) as connection:
+            for source, series, size, rows, gaps in fetch_etf_fields(connection, missing):
+                appended += append_observations(data_dir, rows)['appended']
+                record_progress(source, series, size, gaps)
 
     return {'snapshot': freeze_etf_snapshot(data_dir, symbols=symbols, start=start, end=end),
             **progress(), 'paid_budget': 0, 'paid_requests': 0}

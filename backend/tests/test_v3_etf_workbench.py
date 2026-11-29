@@ -127,12 +127,10 @@ def test_etf_background_sync_reports_each_source_and_keeps_the_local_report_read
             ]})
         return httpx.Response(503)
 
-    make_client = httpx.Client
-    monkeypatch.setattr(httpx, 'Client', lambda: make_client(transport=httpx.MockTransport(provider)))
     monkeypatch.setenv('ROLL_ENV', 'test')
     monkeypatch.setenv('FUYAO_API_KEY', 'test-fixture')
 
-    with TestClient(create_app(tmp_path)) as browser:
+    with TestClient(create_app(tmp_path, transport=httpx.MockTransport(provider))) as browser:
         try:
             started = browser.post('/api/market/etf/sync', json={'trade_date': DAY})
             assert started.status_code == 200, started.text
@@ -256,12 +254,10 @@ def test_workbench_etf_sync_acquires_tracking_index_and_labels_missing_index_gro
             'thscode': symbol, 'item': [price] if symbol == '000016.SH' else [],
         }})
 
-    make_client = httpx.Client
-    monkeypatch.setattr(httpx, 'Client', lambda: make_client(transport=httpx.MockTransport(provider)))
     monkeypatch.setenv('ROLL_ENV', 'test')
     monkeypatch.setenv('FUYAO_API_KEY', 'test-fixture')
 
-    with TestClient(create_app(tmp_path)) as browser:
+    with TestClient(create_app(tmp_path, transport=httpx.MockTransport(provider))) as browser:
         started = browser.post('/api/market/etf/sync', json={'trade_date': DAY, 'basket_version': 'index-demo-basket'})
         assert started.is_success, started.text
         deadline = monotonic() + 5

@@ -16,6 +16,8 @@ class ResearchRunInput(BaseModel):
     target_id: str
     as_of: str | None = None
     purpose: str = "LIVE_RUN"
+    scenario_id: Literal["market_short", "market_mid", "market_long", "stock_initial", "stock_recheck"] | None = None
+    refresh_range: tuple[str, str] | None = None
     question: str | None = None
     followup_id: str | None = None
 
@@ -58,7 +60,7 @@ def research_router(service):
     def run(payload: ResearchRunInput):
         request_id = identity("request")
         request = payload.model_dump(exclude={"as_of"})
-        outcomes = service.run(**request, as_of=payload.as_of or service.clock(),
+        outcomes = service.run(**request, as_of=payload.as_of,
                                request_id=request_id, background=True)
         layers = {}
         with service.database() as db:

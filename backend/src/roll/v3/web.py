@@ -1,8 +1,13 @@
 """Local HTTP and browser adapters for the Roll v3 application."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import date
 from decimal import Decimal
+from functools import partial
+import os
 from pathlib import Path
+
+import httpx
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -30,7 +35,7 @@ from roll.v3.plan import PlanLedger, generate_plans
 from roll.v3.decision_controls import cancel_exit, conditions, request_exit, resolve_condition
 from roll.v3.watchlist import set_tracking, add_watchlist, list_watchlist, remove_watchlist, reorder_watchlist
 from roll.v3.research import ResearchDossiers
-from roll.v3.research_pipeline import ResearchService
+from roll.v3.public_research import PublicResearchProvider, research_service
 from roll.v3.research_web import EtfSyncInput, research_router
 from roll.v3.research_runner import ResearchRunner
 from roll.v3.research_tasks import (
@@ -234,19 +239,34 @@ class EtfReportInput(BaseModel):
 
 
 def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=sync_daily_market,
-               research_provider=None, scenario_executor=None, clock=instant):
+               research_provider=None, scenario_executor=None, clock=instant, transport=None):
     runner = ResearchRunner(data_dir, default_executor=research_executor)
-    sync_runner = MarketSyncRunner(data_dir, sync_fn=market_sync_fn)
-    etf_sync_runner = EtfSyncRunner(data_dir)
+    local = os.environ.get("ROLL_ENV") == "test"
+    native_transport = transport
+    if local and native_transport is None:
+        native_transport = httpx.MockTransport(lambda _: httpx.Response(503, text="仅消费本地数据"))
+    native_quotes = market_sync_fn
+    if market_sync_fn is sync_daily_market and native_transport is not None:
+        native_quotes = partial(market_sync_fn, transport=native_transport)
+    sync_runner = MarketSyncRunner(data_dir, sync_fn=native_quotes)
+    etf_sync_runner = EtfSyncRunner(data_dir, transport=native_transport)
+    acquisition_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="roll-public-sync")
 
     def start_acquisition(*, symbols, etf, on_complete):
+        if local and market_sync_fn is sync_daily_market and research_provider is None:
+            return {}
         status = {"etf_sync": etf_sync_runner.start(**etf, on_complete=on_complete)} if etf else {}
         if research_provider is None:
             status["market_sync"] = sync_runner.start(symbols, on_complete=on_complete)
         return status
 
-    service = ResearchService(data_dir, provider=research_provider, executor=scenario_executor, clock=clock,
-                              runner=runner, start_acquisition=start_acquisition)
+    service = research_service(data_dir, research_provider=research_provider, transport=transport,
+                               executor=scenario_executor, clock=clock, runner=runner,
+                               start_acquisition=start_acquisition)
+
+    if isinstance(service.provider, PublicResearchProvider):
+        service.submit_sync = acquisition_pool.submit
+        service.start_acquisition = None
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -254,6 +274,7 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
         try:
             yield
         finally:
+            acquisition_pool.shutdown(wait=True)
             sync_runner.wait()
             etf_sync_runner.wait()
             runner.shutdown(wait=True)

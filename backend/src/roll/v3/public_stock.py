@@ -1,0 +1,149 @@
+"""Historical SW industry evidence and stock-specific announcement acquisition."""
+from datetime import date, timedelta
+import os
+
+import httpx
+
+from roll.v3.industry_sources import CLASSIFICATION, CLASSIFICATION_REF, SHENWAN
+from roll.v3.public_disclosure import DisclosureChallenge, disclosures, missing_segment_fields
+from roll.v3.storage import instant, timestamp
+
+HISTORY = "https://api.tushare.pro"
+SOURCE_ERRORS = (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError)
+
+
+def _membership(symbol, index, name, stock_name, start, end, source, ref, received):
+    return dict(series="industry_membership", symbol=symbol, period_date=start, source=source, locator=ref,
+                received_at=received, available_at=received, unit="行业代码", basis_version=CLASSIFICATION,
+                value=dict(index_symbol=index, index_name=name, classification=CLASSIFICATION,
+                           classification_ref=CLASSIFICATION_REF, member_name=stock_name,
+                           effective_start=start, effective_end=end, membership_basis=ref))
+
+
+def _history(client, symbol, token, clock):
+    for current in ("N", "Y"):
+        params = {"ts_code": symbol, "is_new": current}
+        response = client.post(HISTORY, json=dict(api_name="index_member_all", token=token, params=params,
+                               fields="ts_code,name,l2_code,l2_name,in_date,out_date"))
+        response.raise_for_status()
+        body = response.json()
+        if body["code"] != 0:
+            raise ValueError("申万行业成分授权接口未返回成功")
+        data = body["data"]
+        received = timestamp(clock())
+        for values in data["items"]:
+            row = dict(zip(data["fields"], values, strict=True))
+            if row["ts_code"] != symbol:
+                continue
+            end = str(date.fromisoformat(row["out_date"]) - timedelta(days=1)) if row["out_date"] else received[:10]
+            yield _membership(symbol, row["l2_code"], row["l2_name"], row["name"],
+                              str(date.fromisoformat(row["in_date"])), end, "Tushare 申万行业成分",
+                              f"https://tushare.pro/document/2?doc_id=335#{symbol}/{current}", received)
+
+
+def _sw_data(client, route, params):
+    response = client.get(f"{SHENWAN}/{route}/", params=params)
+    response.raise_for_status()
+    body = response.json()
+    if str(body["code"]) != "200":
+        raise ValueError("申万来源响应异常")
+    return body["data"], str(response.request.url)
+
+
+def _pages(client, route, params):
+    page, count = 1, 0
+    while True:
+        data, ref = _sw_data(client, route, {**params, "page": page, "page_size": 1000})
+        yield from ((row, ref) for row in data["results"])
+        count += len(data["results"])
+        if count >= int(data["count"]):
+            return
+        if not data["results"]:
+            raise ValueError("申万分页无进展")
+        page += 1
+
+
+def _members(client, symbol, clock):
+    for sector, _ in _pages(client, "current", {"indextype": "二级行业"}):
+        code = sector["swindexcode"]
+        for member, ref in _pages(client, "details/component_stocks", {"swindexcode": code}):
+            if member["stockcode"] != symbol.split(".")[0]:
+                continue
+            received = timestamp(clock())
+            yield _membership(symbol, code + ".SI", sector["swindexname"], member["stockname"],
+                              str(date.fromisoformat(member["beginningdate"][:10])), received[:10],
+                              "申万宏源研究", ref, received)
+            return
+
+
+def _industry_quotes(client, series, days, clock):
+    if not days:
+        return
+    symbol = series.split(":")[1]
+    code = symbol.split(".")[0]
+    data, ref = _sw_data(client, "trend", {"swindexcode": code, "period": "DAY"})
+    received = timestamp(clock())
+    for row in data:
+        if row["swindexcode"] != code:
+            raise ValueError("行业行情代码不符")
+        day = row["bargaindate"]
+        if day in days:
+            close = float(row["closeindex"])
+            if close <= 0:
+                raise ValueError("指数收盘点位无效")
+            yield dict(series=series, symbol=symbol, period_date=day, value=dict(close=close),
+                       unit={"price": "index_point"}, basis_version=CLASSIFICATION, source="申万宏源研究",
+                       locator=ref, received_at=received, available_at=received)
+
+
+def collect_stock(request, *, client, clock, data_dir):
+    deps = {d["series"] for d in request["dependencies"]}
+    observations, materials, gaps = [], [], []
+
+    def failure(series, source, error):
+        status = f"HTTP {error.response.status_code}" if isinstance(error, httpx.HTTPStatusError) else type(error).__name__
+        gaps.append(dict(series=series, reason="fetch_failed", required_evidence=f"重新核验{source}（{status}）"))
+
+    symbol = request["target_id"]
+    if request["target_type"] == "stock" and "industry_membership" in deps:
+        if token := os.environ.get("TUSHARE_TOKEN"):
+            try:
+                observations.extend(_history(client, symbol, token, clock))
+            except SOURCE_ERRORS as error:
+                failure("industry_membership", "Tushare 申万行业历史归属", error)
+        if not any(row["value"]["effective_end"] == instant(row["received_at"]).date().isoformat()
+                   for row in observations):
+            try:
+                current = next(_members(client, symbol, clock), None)
+                if current is None:
+                    raise ValueError("缺少有据的归属区间")
+                observations.append(current)
+            except SOURCE_ERRORS as error:
+                failure("industry_membership", "申万行业归属与有效期", error)
+    for series in sorted(s for s in deps if s.startswith("industry:")):
+        try:
+            observations.extend(_industry_quotes(client, series, set(request["missing_sessions"].get(series, ())), clock))
+        except SOURCE_ERRORS as error:
+            failure(series, "申万行业指数", error)
+            break
+    targets = []
+    body = request["target_type"] == "stock" and (
+        "stock:financial_disclosure" in deps or
+        ("industry_membership" in deps and request.get("verification_group") is None))
+    if body:
+        targets = [symbol]
+    elif "announcement" in request.get("native_series", ()):
+        targets = request.get("watch_symbols", ())
+    for target in targets:
+        try:
+            for doc in disclosures(client, request, target, clock=clock, body=body):
+                materials.append(doc)
+                if doc["kind"] == "report" and (missing := missing_segment_fields(doc)):
+                    gaps.append(dict(series="stock:financial_disclosure", reason="source_unconnected",
+                                     required_evidence=f"{doc['title']}（{doc['document_id']}）需核实" + "、".join(missing)))
+        except SOURCE_ERRORS as error:
+            failure("stock:financial_disclosure", f"{target} 定期报告目录及分部原表", error)
+            if (isinstance(error, DisclosureChallenge) or isinstance(error, httpx.HTTPStatusError)
+                    and error.response.status_code in (401, 403, 429)):
+                break
+    return dict(observations=observations, materials=materials, gaps=gaps)
