@@ -11,6 +11,7 @@ from urllib.parse import parse_qsl
 import httpx
 
 from roll.market.calendar import lookback_sessions
+from roll.v3.industry_sources import ShenwanCAError, shenwan_mounts
 from roll.v3.market_sources import ACTION_PATH, FUYAO, fuyao_data
 from roll.v3.public_research import PublicResearchProvider, research_service
 from roll.v3.research_materials import freeze_disclosure
@@ -52,7 +53,9 @@ def register_verification(commands):
 
 class RecordingTransport(httpx.BaseTransport):
     def __init__(self, transport):
-        self.upstream = transport if transport is not None else httpx.HTTPTransport()
+        self.upstream = transport
+        self.client = (httpx.Client(transport=httpx.HTTPTransport(), mounts=shenwan_mounts())
+                       if transport is None else None)
         self.events = []
         self.stopped = {}
         self.skipped = []
@@ -76,7 +79,8 @@ class RecordingTransport(httpx.BaseTransport):
             raise httpx.RequestError("本次验收已停止访问受限来源", request=request)
         self.events.append(event)
         try:
-            response = self.upstream.handle_request(request)
+            response = (self.client.send(request, stream=True) if self.client else
+                        self.upstream.handle_request(request))
             event["status_code"] = response.status_code
             content = response.read()
             event["sha256"] = sha256(content).hexdigest()
@@ -97,7 +101,7 @@ class RecordingTransport(httpx.BaseTransport):
                 response.close()
                 raise httpx.RequestError("公开来源返回访问验证", request=request)
             return response
-        except httpx.HTTPError as error:
+        except (httpx.HTTPError, ShenwanCAError) as error:
             event.setdefault("error", type(error).__name__)
             self.stopped[scope] = dict(locator=event["locator"], status_code=event["status_code"], error=event["error"])
             raise
@@ -289,7 +293,7 @@ def verify_sources(args, path):
                                    attempts=db.execute("SELECT COUNT(*) FROM research_attempt").fetchone()[0]))
     finally:
         if options["transport"] is None:
-            transport.upstream.close()
+            transport.client.close()
     required_failures = []
     for key, rec in acquisition.receipts.items():
         samples = sorted(acquisition.rows[key].values(), key=lambda s: s["period_date"] or "")

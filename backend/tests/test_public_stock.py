@@ -1,4 +1,5 @@
 import httpx
+import pytest
 from roll.v3.storage import instant
 
 
@@ -207,3 +208,44 @@ def test_watch_sync_missing_registry_entry_does_not_hide_other_stocks_notice(tmp
                               client=client, clock=lambda: instant("2026-11-27"), data_dir=tmp_path)
     assert [(d["symbol"],d["kind"]) for d in batch["materials"]] == [("600362.SH","directory")]
     assert any("600000.SH" in gap["required_evidence"] for gap in batch["gaps"])
+
+
+@pytest.mark.parametrize("entry", ["sync", "verify"])
+@pytest.mark.parametrize("fault,expected", [
+    ("issuer", "中间 CA"), ("expired", "过期"), ("wrong-host", "主机名"),
+    ("missing-file", "ROLL_SHENWAN_CA_FILE 文件"), ("invalid-file", "ROLL_SHENWAN_CA_FILE 文件"),
+    ("dns", "DNS"), ("timeout", "超时"), ("http", "HTTP 503"), ("default-trust", "obtained"),
+    ("configured", "obtained"),
+])
+def test_shenwan_tls_receipts(tmp_path, monkeypatch, entry, fault, expected):
+    import json
+    from roll.v3.cli import run
+    from roll.v3.public_research import research_service
+    from shenwan_tls import CERTS, offline_publisher
+    from test_verify_sources import NOW
+
+    certificate = fault if fault in ("expired", "wrong-host") else "valid"
+    with offline_publisher(monkeypatch, certificate, fault) as paths:
+        monkeypatch.delenv("ROLL_SHENWAN_CA_FILE", raising=False)
+        if fault == "default-trust":
+            monkeypatch.setenv("SSL_CERT_FILE", str(CERTS / "ca.pem"))
+        elif fault != "issuer":
+            file = {"invalid-file": __file__, "missing-file": tmp_path / "missing"}.get(fault, CERTS / "ca.pem")
+            monkeypatch.setenv("ROLL_SHENWAN_CA_FILE", str(file))
+        if entry == "sync":
+            report = research_service(tmp_path, clock=lambda: NOW).sync()
+            source, = [s for s in report["source_receipts"] if s["series"] == "industry_membership"]
+        else:
+            report = run(["research", "verify-sources", "--source", "industry"], data_dir=tmp_path, clock=lambda: NOW)
+            source = report["sources"]["industry_membership"]
+        receipt = json.dumps(source, ensure_ascii=False)
+        assert expected in receipt
+        if expected == "obtained":
+            assert source["status"] == expected and any("/trend/" in path for path in paths)
+        else:
+            assert source["status"] == "fetch_failed"
+            assert bool("TUSHARE_TOKEN" in receipt) == (fault == "issuer")
+            if fault == "issuer":
+                assert all(word in receipt for word in ("可信渠道", "中间 CA", "PEM", "ROLL_SHENWAN_CA_FILE"))
+            if fault != "http":
+                assert not paths
