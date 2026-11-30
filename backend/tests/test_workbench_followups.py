@@ -224,6 +224,7 @@ def test_review_question_failure_and_frozen_retry_preserve_open_stock_card(tmp_p
         page.goto("http://roll.test/#decision")
         page.locator("#book-select").select_option("m0a-example")
         card = page.get_by_role("region", name="个股研究结果")
+        expect(card).to_have_attribute("data-book", "m0a-example")
         selected = card.get_by_role("checkbox").first
         selected.check()
         card.get_by_label("可选追问").fill("这条复盘线索的依据？")
