@@ -311,3 +311,30 @@ def test_overview_shows_late_native_quote_without_refresh(tmp_path):
             release.set()
         expect(short).to_contain_text("今日更新", timeout=10000)
         expect(short).to_contain_text("2026-11-26")
+
+
+def test_sync_acquires_tracked_historical_membership_with_token(tmp_path, monkeypatch):
+    import json
+    import httpx
+    from roll.v3.public_research import PublicResearchProvider
+    from roll.v3.research_pipeline import ResearchService
+
+    monkeypatch.setenv("TUSHARE_TOKEN", "not-in-a-receipt")
+    sources = []
+
+    def respond(request):
+        if request.url.host != "api.tushare.pro":
+            assert not request.url.path.endswith("/current/")
+            return httpx.Response(403)
+        sources.append(request.url.host)
+        assert json.loads(request.content)["params"]["ts_code"] == STOCK
+        return httpx.Response(200, json={"code": 0, "data": {
+            "fields": ["ts_code", "name", "l2_code", "l2_name", "in_date", "out_date"],
+            "items": [[STOCK, "江西铜业", "801055.SI", "工业金属", "20200102", None]]}})
+
+    clock = lambda: CUTOFF
+    provider = PublicResearchProvider(tmp_path, clock, httpx.MockTransport(respond))
+    report = ResearchService(tmp_path, provider=provider, clock=clock).sync()
+    assert sources and "not-in-a-receipt" not in str(report)
+    membership, = [r for r in report["source_receipts"] if r["series"] == "industry_membership"]
+    assert membership["symbol"] == STOCK and membership["status"] == "obtained"

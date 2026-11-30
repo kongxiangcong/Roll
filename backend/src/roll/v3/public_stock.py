@@ -4,9 +4,10 @@ import os
 
 import httpx
 
-from roll.v3.industry_sources import CLASSIFICATION, CLASSIFICATION_REF, SHENWAN
+from roll.market.calendar import lookback_sessions
+from roll.v3.industry_sources import CLASSIFICATION, CLASSIFICATION_REF, SHENWAN, shenwan_failure
 from roll.v3.public_disclosure import DisclosureChallenge, disclosures, missing_segment_fields
-from roll.v3.storage import instant, timestamp
+from roll.v3.storage import timestamp
 
 HISTORY = "https://api.tushare.pro"
 SOURCE_ERRORS = (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError)
@@ -100,31 +101,54 @@ def collect_stock(request, *, client, clock, data_dir):
     deps = {d["series"] for d in request["dependencies"]}
     observations, materials, gaps = [], [], []
 
-    def failure(series, source, error):
+    def failure(series, source, error, *, publisher=False):
         status = f"HTTP {error.response.status_code}" if isinstance(error, httpx.HTTPStatusError) else type(error).__name__
+        if publisher:
+            status = shenwan_failure(error) or status
         gaps.append(dict(series=series, reason="fetch_failed", required_evidence=f"重新核验{source}（{status}）"))
 
     symbol = request["target_id"]
-    if request["target_type"] == "stock" and "industry_membership" in deps:
+    receipts = []
+    membership_targets = [symbol] if request["target_type"] == "stock" and "industry_membership" in deps else []
+    if "industry_membership" in request.get("native_series", ()):
+        membership_targets = request.get("watch_symbols", ())
+    quote_days = {s: set(request["missing_sessions"].get(s, ())) for s in deps if s.startswith("industry:")}
+    end = next((w["end"] for w in request.get("scope", ()) if w["series"] == "industry_membership"),
+               request["as_of"][:10])
+    sync_days = lookback_sessions(end, 121) if "industry_index" in request.get("native_series", ()) else ()
+    for target in membership_targets:
+        members = []
+        offset = len(gaps)
         if token := os.environ.get("TUSHARE_TOKEN"):
             try:
-                observations.extend(_history(client, symbol, token, clock))
+                members.extend(_history(client, target, token, clock))
             except SOURCE_ERRORS as error:
                 failure("industry_membership", "Tushare 申万行业历史归属", error)
-        if not any(row["value"]["effective_end"] == instant(row["received_at"]).date().isoformat()
-                   for row in observations):
+        if not any(row["value"]["effective_start"] <= end <= row["value"]["effective_end"] for row in members):
             try:
-                current = next(_members(client, symbol, clock), None)
+                current = next(_members(client, target, clock), None)
                 if current is None:
                     raise ValueError("缺少有据的归属区间")
-                observations.append(current)
+                members.append(current)
             except SOURCE_ERRORS as error:
-                failure("industry_membership", "申万行业归属与有效期", error)
-    for series in sorted(s for s in deps if s.startswith("industry:")):
+                failure("industry_membership", "申万行业归属与有效期", error, publisher=True)
+        observations.extend(members)
+        failures = gaps[offset:]
+        intervals = [{key: row["value"][key] for key in ("index_symbol", "effective_start", "effective_end")}
+                     for row in members]
+        status = "partial" if failures else "obtained"
+        receipts.append(dict(series="industry_membership", symbol=target, status=status if members else "fetch_failed",
+                             source=sorted({r["source"] for r in members}), failures=failures, intervals=intervals))
+        for interval in intervals:
+            days = {day for day in sync_days if interval["effective_start"] <= day <= interval["effective_end"]}
+            if days:
+                quote_days.setdefault("industry:" + interval["index_symbol"], set()).update(days)
+    for series, days in sorted(quote_days.items()):
         try:
-            observations.extend(_industry_quotes(client, series, set(request["missing_sessions"].get(series, ())), clock))
+            observations.extend(_industry_quotes(client, series, days, clock))
         except SOURCE_ERRORS as error:
-            failure(series, "申万行业指数", error)
+            failure(series, "申万行业指数", error, publisher=True)
+            receipts.append(dict(series=series, source="申万宏源研究", status="fetch_failed", failures=gaps[-1:]))
             break
     targets = []
     body = request["target_type"] == "stock" and (
@@ -146,4 +170,4 @@ def collect_stock(request, *, client, clock, data_dir):
             if (isinstance(error, DisclosureChallenge) or isinstance(error, httpx.HTTPStatusError)
                     and error.response.status_code in (401, 403, 429)):
                 break
-    return dict(observations=observations, materials=materials, gaps=gaps)
+    return dict(observations=observations, materials=materials, gaps=gaps, source_receipts=receipts)

@@ -4,6 +4,7 @@ import os
 import httpx
 
 from roll.v3.etf_sources import BROWSER
+from roll.v3.industry_sources import shenwan_mounts
 from roll.v3.public_etf import collect_etf
 from roll.v3.public_short import collect_short
 from roll.v3.research_pipeline import ResearchService
@@ -50,7 +51,8 @@ class PublicResearchProvider:
             if response.status_code in {401, 403, 429}:
                 denied.add(source_scope(response.request.url))
 
-        with httpx.Client(transport=self.transport, timeout=20, headers={"User-Agent": BROWSER}, follow_redirects=False,
+        mounts = shenwan_mounts() if self.transport is None else None
+        with httpx.Client(transport=self.transport, mounts=mounts, timeout=20, headers={"User-Agent": BROWSER}, follow_redirects=False,
                           event_hooks={"request": [authorize], "response": [after_response]}) as client:
             for collect in collectors:
                 options = {"commit": commit} if collect.__name__ in {"collect_macro", "collect_short"} else {}

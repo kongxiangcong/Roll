@@ -281,3 +281,50 @@ def test_nbs_receipt_names_internal_missing_month_and_timeout_page(tmp_path):
     assert attempt["failures"][0]["reason"] == "timeout"
     assert attempt["failures"][0]["locator"].endswith("/index_1.html")
     assert "private-value" not in str(report)
+
+
+def test_verification_uses_local_ca_for_publisher_handshake(tmp_path, monkeypatch):
+    from shenwan_tls import CERTS, offline_publisher
+
+    with offline_publisher(monkeypatch) as requests:
+        monkeypatch.setenv("ROLL_SHENWAN_CA_FILE", str(CERTS / "ca.pem"))
+        report = run(["research", "verify-sources", "--source", "industry"], data_dir=tmp_path, clock=lambda: NOW)
+    membership = report["sources"]["industry_membership"]
+    assert membership["status"] == "obtained", membership["gaps"]
+    assert any("/trend/" in path for path in requests)
+    assert all(event["status_code"] == 200 for event in membership["http"])
+
+def test_verification_keeps_non_shenwan_host_on_default_trust(tmp_path, monkeypatch):
+    from shenwan_tls import CERTS, HOST, offline_publisher
+
+    with offline_publisher(monkeypatch, hosts=(HOST, "api.tushare.pro")):
+        # The same certificate is valid for both hosts, signed by the private publisher CA.
+        monkeypatch.setenv("TUSHARE_TOKEN", "isolated-history-token")
+        monkeypatch.setenv("ROLL_SHENWAN_CA_FILE", str(CERTS / "ca.pem"))
+        report = run(["research", "verify-sources", "--source", "industry"], data_dir=tmp_path, clock=lambda: NOW)
+    receipt = report["sources"]["industry_membership"]
+    events = receipt["http"]
+    assert any(e["locator"].startswith("https://api.tushare.pro") and e.get("error") == "ConnectError" for e in events)
+    assert any(e["locator"].startswith("https://" + HOST) and e["status_code"] == 200 for e in events)
+    assert "isolated-history-token" not in str(report)
+
+
+def test_verify_prefers_historical_membership_covering_requested_dates(tmp_path, monkeypatch):
+    monkeypatch.setenv("TUSHARE_TOKEN", "historical-access-token")
+    requested = []
+
+    def respond(req):
+        requested.append(req.url.path)
+        if req.url.host == "api.tushare.pro":
+            params = json.loads(req.content)["params"]
+            rows = [["600362.SH", "江西铜业", "801055.SI", "工业金属", "20200102", "20251128"]]
+            return httpx.Response(200, json={"code": 0, "data": {
+                "fields": ["ts_code", "name", "l2_code", "l2_name", "in_date", "out_date"],
+                "items": rows if params["is_new"] == "N" else []}})
+        return httpx.Response(200, json={"code": 200, "data": []})
+
+    report = verify(tmp_path, respond, "--source", "industry", "--start", "2025-11-20", "--end", "2025-11-27")
+    assert not any("/current/" in path for path in requested)
+    sample = report["sources"]["industry_membership"]["parsed"]["sample"]
+    assert sample["value"]["effective_end"] == "2025-11-27"
+    assert "historical-access-token" not in str(report)
