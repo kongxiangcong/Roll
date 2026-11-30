@@ -25,7 +25,7 @@ roll market import config/research/600362.SH/dividends.json
 roll market import config/research/600362.SH/2026q3-cashflow-observation.json
 ```
 
-扶摇同步读取环境变量 `FUYAO_API_KEY`。可用 `ROLL_ENV_FILE` 指向本机配置文件。沪深 300 的扶摇缺口走公共指数补源，512400.SH 同步公共原价。已有行情日期默认复用本地版本，`--refresh` 用来采集来源修订。申万同步使用系统 HTTPS 证书链，也可用 `--ca-file` 指定有效的 CA 文件。
+扶摇同步读取环境变量 `FUYAO_API_KEY`。可用 `ROLL_ENV_FILE` 指向本机配置文件。沪深 300 的扶摇缺口走公共指数补源，512400.SH 同步公共原价。已有行情日期默认复用本地版本，`--refresh` 用来采集来源修订。申万行业归属优先采用 `TUSHARE_TOKEN` 可取得的历史区间。直连申万官网时默认使用系统 HTTPS 信任库。如果缺少签发链，可从可信渠道取得含所需中间 CA 的 PEM 文件，将其路径设为 `ROLL_SHENWAN_CA_FILE` 后重试。统一同步、个股研究及来源核验共用这项配置；申万采集命令也可用 `--ca-file` 指定 CA 文件。
 
 用 `roll market freeze` 指定证券、区间、序列和用途，输出快照标识。以 `roll research export 600362.SH --snapshot ID` 获取冻结的多周期指标与覆盖。三种用途分别支持严格历史时点、显式假设下的历史重建，以及包含实际取得时间约束的日常运行。已冻结输出可离线读取。
 
@@ -88,6 +88,6 @@ roll market etf disclosures import backend/tests/fixtures/etf_disclosures_510300
 
 [工程验收与实测记录](.scratch/roll-v3-trading-pipeline/acceptance.md)
 
-`roll forward-window audit` 按交易所日历核对连续 20 个真实盘后登记日，列出待执行、已结算及异常。可以传入 `--start DATE --end DATE` 核对指定区间。窗口齐备后用 `roll forward-window signoff` 冻结验收回执，并用 `roll forward-window show SIGNOFF_ID` 重读。
+`roll forward-window audit` 按交易所日历核对连续 20 个真实盘后登记日，列出待执行、已结算及异常。首日登记前即可检查下一步。传入 `--start DATE --end DATE` 可核对指定区间，传入 `--strategy-version VERSION` 可查看该版本的独立历史实验和前向复核还缺哪些证据。窗口齐备后用 `roll forward-window signoff` 冻结验收回执，并用 `roll forward-window show SIGNOFF_ID` 重读。
 
 策略的独立前向评估用 `roll strategy forward-result VERSION SIGNOFF_ID VERDICT` 登记，要求该版本的真实影子结果已结算。历史验收及前向评估均通过后，用 `roll strategy admit VERSION` 显式发布准入。

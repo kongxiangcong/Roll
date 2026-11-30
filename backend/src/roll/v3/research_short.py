@@ -38,7 +38,7 @@ def _breadth(record):
                and bar.get("trading_status", "trading") == "trading"]
     return {"period_date": record["period_date"], "pool": pool["pool"], "expected_count": len(members),
             "effective_count": len(changes), "share_denominator": len(changes),
-            "members": pool["members"], "partial": pool.get("partial", False),
+            "members": sorted(members), "pool_version": record["basis_version"], "partial": pool.get("partial", False),
             "advancing_share": sum(x > 0 for x in changes) / len(changes) if changes else None,
             "declining_share": sum(x < 0 for x in changes) / len(changes) if changes else None}
 
@@ -117,7 +117,11 @@ def _financing(rows, end):
                and row["value"].get("buy_amount") is not None]
     if samples:
         day, latest = samples[-1]
-        return {"period_date": day, "buy_share": latest, "covered_sessions": len(samples),
+        record = rows[day]
+        value = record["value"]
+        pool = {"pool": value["pool"], "pool_version": record["basis_version"],
+                "members": sorted(value["members"]), "turnover": value["turnover"]} if "pool" in value and "members" in value else {}
+        return {**pool, "period_date": day, "buy_share": latest, "covered_sessions": len(samples),
                 "percentile": sum(value <= latest for _, value in samples) / len(samples)}
 
 
@@ -183,6 +187,8 @@ def short_findings(public):
              + metrics["etf_flow"]["scope"])
     financing = metrics.get("financing")
     if financing:
-        fact("market:margin_buy", "融资", f"{financing['period_date']} 融资买入占比 {financing['buy_share']:.1%}，"
+        scope = (f"{financing['pool']}，同池当日成交额 {financing['turnover']:,.2f} 元。"
+                 if "pool" in financing else "")
+        fact("market:margin_buy", "融资", scope + f"{financing['period_date']} 融资买入占比 {financing['buy_share']:.1%}，"
              f"近一年覆盖 {financing['covered_sessions']} 个交易日，样本分位 {financing['percentile']:.1%}。")
     return findings

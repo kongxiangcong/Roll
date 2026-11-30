@@ -11,6 +11,7 @@ def register_forward_window_commands(commands):
         command.add_argument("--book-id", default="real")
         command.add_argument("--start", help="核查范围的开始日期")
         command.add_argument("--end", help="核查范围的结束日期，默认核查至最近已收盘日")
+    audit.add_argument("--strategy-version", help="核查冻结策略的前向复核条件")
     audit.set_defaults(handler=_audit)
     signoff.set_defaults(handler=_signoff)
     show = actions.add_parser("show", help="读取原始签收证据")
@@ -19,7 +20,8 @@ def register_forward_window_commands(commands):
 
 
 def _audit(args, data_dir):
-    return forward_window.audit(data_dir, book_id=args.book_id, start=args.start, end=args.end)
+    return forward_window.audit(data_dir, book_id=args.book_id, start=args.start, end=args.end,
+                                strategy_version=args.strategy_version)
 
 
 def _signoff(args, data_dir):

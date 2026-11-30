@@ -211,7 +211,15 @@ def test_strategy_forward_result_requires_the_signed_version_and_due_shadow_resu
         trading_clock(day)
         requested = other_version if not version_matched and day == TWENTY_SESSIONS[-1] else version
         last = run(("review", "register", "--strategy-version", requested, "--price-only"), data_dir=tmp_path)
+    args = ("forward-window", "audit", "--strategy-version", version, "--end", TWENTY_SESSIONS[-1])
+    unsigned = run(args, data_dir=tmp_path)
+    assert unsigned["status"] == "ready"
+    assert unsigned["next_action"] == "forward-window signoff"
+    assert unsigned["strategy_review"]["status"] == "pending"
     signoff = window(tmp_path, "signoff")
+    waiting = run(args, data_dir=tmp_path)
+    assert waiting["signoff_id"] == signoff["signoff_id"]
+    assert waiting["strategy_review"]["status"] == "pending"
     verdict = ("strategy", "forward-result", version, signoff["signoff_id"], "pass")
 
     if version_matched:
@@ -221,11 +229,17 @@ def test_strategy_forward_result_requires_the_signed_version_and_due_shadow_resu
     run(("review", "settle", last["registration_id"]), data_dir=tmp_path)
     recorded_at = "2026-11-05T16:00:00+08:00"
 
+    matured = run(args, data_dir=tmp_path)
+    assert matured == run(args, data_dir=tmp_path)
+    assert matured["strategy_review"]["forward_review"] is None
     if not version_matched:
+        assert "策略版本" in matured["strategy_review"]["blocking_reasons"][0]
         with pytest.raises(ValueError, match="策略版本"):
             run((*verdict, "--at", recorded_at), data_dir=tmp_path)
         return
 
+    assert matured["strategy_review"]["status"] == "ready"
+    assert matured["next_action"] == "strategy forward-result"
     evaluated = run((*verdict, "--at", recorded_at), data_dir=tmp_path)
     assert evaluated["status"] == "accepted"
     assert evaluated["production_eligible"] is False
@@ -246,8 +260,50 @@ def test_strategy_forward_result_requires_the_signed_version_and_due_shadow_resu
     StrategyRegistry(tmp_path).record_historical_result(
         bank_version, run_id="bank-history", verdict="pass", evidence_ref="bank-report", recorded_at=accepted_at,
     )
+    mismatch = run(("forward-window", "audit", "--strategy-version", bank_version), data_dir=tmp_path)
+    assert bank in mismatch["strategy_review"]["blocking_reasons"][0]
     with pytest.raises(ValueError, match="未登记该策略版本"):
         run(("strategy", "forward-result", bank_version, signoff["signoff_id"], "pass", "--at", recorded_at),
             data_dir=tmp_path)
     with pytest.raises(ValueError, match="前向"):
         run(("strategy", "admit", bank_version, "--at", recorded_at), data_dir=tmp_path)
+
+
+def test_audit_guides_first_registration_and_surfaces_due_results(tmp_path, trading_clock):
+    trading_clock("2026-11-02")
+    first = run(("forward-window", "audit"), data_dir=tmp_path)
+    assert first["next_action"] == "review register"
+    assert first["consecutive_live_sessions"] == 0
+    assert first["required_sessions"] == 20
+    assert first["missing_live_dates"] == ["2026-11-02"]
+    assert first["blocking_issues"] == first["pending_results"] == []
+    run(("review", "register"), data_dir=tmp_path)
+    observed = run(("forward-window", "audit"), data_dir=tmp_path)
+    assert observed["next_action"] == "wait_for_next_session"
+    assert {item["reason"] for item in observed["pending_results"]} == {
+        "ACTUAL_OUTCOME_PENDING", "SHADOW_OPENING_PENDING", "SHADOW_CLOSING_PENDING",
+    }
+    trading_clock("2026-11-03", "10:00")
+    due = run(("forward-window", "audit"), data_dir=tmp_path)
+    assert due["next_action"] == "review settle"
+    assert due["blocking_issues"][0]["reason"] == "SHADOW_OPENING_MISSING"
+    assert due["consecutive_live_sessions"] == 1
+    assert run(("forward-window", "audit"), data_dir=tmp_path) == due
+
+
+def test_audit_identifies_due_mark_for_the_held_symbol(tmp_path, trading_clock, monkeypatch):
+    trading_clock("2026-11-02")
+    shares = {
+        "event_id": "held-shares", "effective_at": "2026-11-02T15:00:00+08:00",
+        "known_at": "2026-11-02T15:00:00+08:00",
+        "lot": {"lot_id": "holding", "symbol": "600362.SH", "quantity": 100, "known_sellable": 100},
+    }
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(shares)))
+    run(("account", "shares"), data_dir=tmp_path)
+    registered = run(("review", "register"), data_dir=tmp_path)
+    trading_clock("2026-11-03")
+    run(("review", "settle", registered["registration_id"]), data_dir=tmp_path)
+    report = run(("forward-window", "audit", "--end", "2026-11-02"), data_dir=tmp_path)
+    assert report["next_action"] == "sync_market_data"
+    assert {"decision_date": "2026-11-02", "reason": "SHADOW_CLOSE_MARK_MISSING",
+            "symbol": "600362.SH"} in report["blocking_issues"]
