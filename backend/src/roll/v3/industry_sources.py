@@ -3,6 +3,8 @@
 from contextlib import nullcontext
 from datetime import datetime, time
 import json
+import os
+import socket
 import ssl
 from urllib.parse import urlencode
 
@@ -28,9 +30,69 @@ MEMBERSHIP_FIELDS = (
 )
 
 
+class ShenwanCAError(ValueError):
+    """The configured publisher CA file could not be loaded."""
+
+
+def shenwan_verification(ca_file=None):
+    path = ca_file or os.environ.get("ROLL_SHENWAN_CA_FILE")
+    if not path:
+        return True
+    try:
+        return ssl.create_default_context(cafile=path)
+    except OSError as error:
+        raise ShenwanCAError("ROLL_SHENWAN_CA_FILE 文件不可读或不是有效的 CA PEM") from error
+
+
+class _ShenwanTransport(httpx.BaseTransport):
+    """Load the CA only when a request actually needs the official publisher."""
+    def __init__(self):
+        self.transport = None
+
+    def handle_request(self, request):
+        if self.transport is None:
+            self.transport = httpx.HTTPTransport(verify=shenwan_verification())
+        return self.transport.handle_request(request)
+
+    def close(self):
+        if self.transport:
+            self.transport.close()
+
+
+def shenwan_mounts():
+    if os.environ.get("ROLL_SHENWAN_CA_FILE"):
+        return {"https://www.swsresearch.com": _ShenwanTransport()}
+    return {}
+
+
+def shenwan_failure(error):
+    if isinstance(error, ShenwanCAError):
+        return str(error)
+    if isinstance(error, httpx.TimeoutException):
+        return f"请求超时（{type(error).__name__}）"
+    cause = error
+    while cause:
+        if isinstance(cause, socket.gaierror):
+            return "DNS 域名解析失败"
+        if isinstance(cause, ssl.SSLCertVerificationError):
+            code = getattr(cause, "verify_code", None)
+            if code in (2, 20, 21):
+                guidance = "签发链不完整，请从可信渠道取得含所需中间 CA 的 PEM 文件，配置 ROLL_SHENWAN_CA_FILE 后重试"
+                if not os.environ.get("TUSHARE_TOKEN"):
+                    guidance += "；也可配置 TUSHARE_TOKEN 获取历史行业归属"
+                return guidance
+            if code == 10:
+                return "证书已过期"
+            if code == 62:
+                return "证书主机名不匹配"
+            return f"证书校验失败（OpenSSL 错误码 {code}）" if code else "证书校验失败"
+        cause = cause.__cause__ or cause.__context__
+    return None
+
+
 def fetch_shenwan(ca_file=None, *, client=None, index_code="801055"):
     """Fetch the publisher's separate quote and membership datasets."""
-    verification = ssl.create_default_context(cafile=ca_file) if ca_file else True
+    verification = shenwan_verification(ca_file)
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                              "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36"}
     with (nullcontext(client) if client is not None else httpx.Client(headers=headers, verify=verification, timeout=20)) as client:
