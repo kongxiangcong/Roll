@@ -317,7 +317,7 @@ def verify_sources(args, path):
                                         required_evidence="核验统计期、可见时点及交付的快照选择范围"))
         if rec["gaps"]:
             rec["status"] = rec["gaps"][-1]["reason"]
-        if rec.get("attempts") and rec["attempts"][-1]["status"] == "partial" and rec["status"] != "not_yet_published":
+        if rec.get("attempts") and rec["attempts"][-1]["status"] == "partial":
             rec["status"] = "partial"
         if rec["required"] and (rec["status"] != "obtained" or any(
                 g.get("blocking") for d in rec["deliveries"] for g in d["gaps"])):

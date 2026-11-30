@@ -275,6 +275,11 @@ def test_manufacturing_table_revises_prior_month_with_latest_month_fixed(tmp_pat
     replay = run(["research", "replay", first["result_id"]], data_dir=tmp_path)
     assert replay["precomputed_metrics"]["series"]["macro:pmi_new_orders"]["previous"] == 48.5
     assert now["precomputed_metrics"]["series"]["macro:pmi_new_orders"]["previous"] == 49.3
+    previous[0] = "48.5"
+    corrected = research(tmp_path, releases, "2025-04-03T16:00:00+08:00")
+    assert corrected["precomputed_metrics"]["series"]["macro:pmi_new_orders"]["previous"] == 48.5
+    revised = run(["research", "replay", now["result_id"]], data_dir=tmp_path)
+    assert revised["precomputed_metrics"]["series"]["macro:pmi_new_orders"]["previous"] == 49.3
 
 
 @pytest.mark.parametrize("failure", ["timeout", "challenge"])
@@ -417,3 +422,67 @@ def test_page_timeout_leaves_prior_articles_committed_and_resumes_older_months(t
     result = research(tmp_path, upstream, now)
     assert set(articles) == {f"cpi{m}.html" for m in [10, 9, 8, 6, 4]}
     assert len(result["public_input"]["observations"]) == 7
+
+
+def test_nbs_bounded_directory_walk_resumes_after_pages_move(tmp_path):
+    pages = []
+    moved = False
+
+    def archive(req):
+        if req.url.host != "www.stats.gov.cn":
+            return httpx.Response(404)
+        name = req.url.path.rsplit("/", 1)[-1]
+        if name.startswith("index"):
+            page = int(name[6:-5]) if "_" in name else 0
+            pages.append(page)
+            if page == 0 and moved:
+                html = '<a href="new.html">2025年10月居民消费价格同比上涨</a>'
+            elif page == (103 if moved else 102):
+                html = '<a href="old.html">2025年4月居民消费价格同比上涨</a>'
+            elif page < 104:
+                html = f'<a href="./202505/t20250501_{page}.html">其他发布</a>'
+            else:
+                return httpx.Response(404)
+        elif name in ("old.html", "new.html"):
+            html = "全国居民消费价格同比上涨0.5%。"
+        else:
+            return httpx.Response(404)
+        return httpx.Response(200, text=html)
+
+    now = "2025-11-20T18:00:00+08:00"
+    research(tmp_path, archive, now)
+    assert max(pages) < 102
+    moved = True
+    pages.clear()
+    second = research(tmp_path, archive, now)
+    assert {r["period_date"] for r in second["public_input"]["observations"]} == {"2025-04-30", "2025-10-31"}
+
+
+def test_one_directory_page_per_run_recovers_after_saved_next_link_disappears(tmp_path, monkeypatch):
+    monkeypatch.setattr("roll.v3.public_macro.NBS_PAGES_PER_SYNC", 1)
+    moved = False
+    pages = []
+    def archive(req):
+        if req.url.host != "www.stats.gov.cn":
+            return httpx.Response(404)
+        name = req.url.path.rsplit("/", 1)[-1]
+        if name == "index.html":
+            next_page = "new.html" if moved else "old.html"
+            html = (f'<a href="{next_page}">下一页</a>'
+                    '<a href="./202505/t20250501_0.html">其他发布</a>')
+        elif name == "new.html":
+            html = '<a href="apr.html">2025年4月居民消费价格同比上涨</a>'
+        elif name == "apr.html":
+            return httpx.Response(200, text="全国居民消费价格同比上涨0.5%。")
+        else:
+            return httpx.Response(404)
+        pages.append(name)
+        return httpx.Response(200, text=html)
+
+    now = "2025-11-20T18:00:00+08:00"
+    research(tmp_path, archive, now)
+    moved = True
+    for _ in range(3):
+        result = research(tmp_path, archive, now)
+    assert pages == ["index.html", "index.html", "new.html"]
+    assert {r["period_date"] for r in result["public_input"]["observations"]} == {"2025-04-30"}

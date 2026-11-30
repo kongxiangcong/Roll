@@ -111,20 +111,27 @@ def append_observations(data_dir, observations):
                 'withdrawn': int(item.get('withdrawn', False)),
                 'payload': _encode(payload),
             }
-            if item.get('semantic_hash') and db.execute("""
-                SELECT 1 FROM observation WHERE series=? AND symbol=? AND trade_date=? AND item_id=? AND source=?
-                AND json_extract(payload, '$.version_hash')=?
-                AND json_extract(payload, '$.disclosed_at') IS ? LIMIT 1
-            """, (*key, item['semantic_hash'], payload.get('disclosed_at'))).fetchone():
-                continue
+            # NBS tables restate earlier months and the PBOC publishes multiple
+            # bases. Only the last value for this release and evidence window
+            # determines whether today's reading repeats it or corrects it.
+            if item.get('semantic_hash'):
+                release = db.execute("""
+                    SELECT json_extract(payload, '$.version_hash') FROM observation
+                    WHERE series=? AND symbol=? AND trade_date=? AND item_id=? AND source=?
+                    AND json_extract(payload, '$.release_period') IS ?
+                    AND json_extract(payload, '$.disclosed_at') IS ?
+                    AND json_extract(payload, '$.basis_version') IS ?
+                    AND json_extract(payload, '$.approved_window') IS json_extract(?, '$.approved_window')
+                    ORDER BY seq DESC LIMIT 1
+                """, (*key, payload.get('release_period'), payload.get('disclosed_at'),
+                      payload.get('basis_version'), version['payload'])).fetchone()
+                if release and release[0] == item['semantic_hash']:
+                    continue
             previous = db.execute("""
                 SELECT * FROM observation
                 WHERE series=? AND symbol=? AND trade_date=? AND item_id=? AND source=?
                 ORDER BY seq DESC LIMIT 1
             """, key).fetchone()
-            if (previous and item.get('semantic_hash')
-                    and json.loads(previous['payload']).get('version_hash') == item['semantic_hash']):
-                continue
             if previous and all(previous[field] == version[field] for field in _VERSION_FIELDS):
                 continue
             db.execute("""

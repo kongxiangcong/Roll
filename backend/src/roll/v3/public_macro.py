@@ -12,6 +12,7 @@ from roll.v3.storage import database, instant, session_time, timestamp
 
 PBC = "https://www.pbc.gov.cn/diaochatongjisi/116219/116225/index.html"
 NBS = "https://www.stats.gov.cn/sj/zxfb/index.html"
+NBS_PAGES_PER_SYNC = 100
 NBS_SCHEDULE = "https://www.stats.gov.cn/sj/fbrc/bnxxfb/"
 TSF, M1 = "macro:tsf_yoy", "macro:m1_yoy"
 PMI, CPI, PPI = "macro:pmi_new_orders", "macro:cpi_yoy", "macro:ppi_yoy"
@@ -199,18 +200,20 @@ def statistical_months(start, end):
 
 
 def archive(client, base, windows, clock, cached, approved, deliver, failures, data_dir, resume):
-    # An archive page is only a discovery hint. After reaching the tail, revisit
-    # the head so that moved links and fresh revisions are still discovered.
+    # Refresh the directory head for new links and revisions, then continue
+    # the saved walk. With one page available, spend it on forward progress.
     cursor_key = ",".join(sorted(windows))
     page_number, url = 0, base
+    cursor = None
     if resume:
-        with database(data_dir) as db:
+        with database(data_dir, write=True) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS nbs_archive_cursor (
                 series TEXT PRIMARY KEY, page_number INTEGER NOT NULL, url TEXT NOT NULL)""")
             cursor = db.execute("SELECT page_number, url FROM nbs_archive_cursor WHERE series=?",
                                 (cursor_key,)).fetchone()
-            if cursor:
-                page_number, url = cursor
+        if cursor and NBS_PAGES_PER_SYNC == 1:
+            page_number, url = cursor
+            cursor = None
 
     def failure(error, locator, affected, period=None):
         failures.append(dict(reason="timeout" if isinstance(error, httpx.TimeoutException) else "fetch_failed",
@@ -230,6 +233,9 @@ def archive(client, base, windows, clock, cached, approved, deliver, failures, d
     while True:
         if url in seen_pages:
             break
+        if resume and len(seen_pages) >= NBS_PAGES_PER_SYNC:
+            remember()
+            break
         seen_pages.add(url)
         try:
             page = fetch_page(client, url)
@@ -239,9 +245,6 @@ def archive(client, base, windows, clock, cached, approved, deliver, failures, d
                 failure(error, url, windows)
                 remember()
                 return rows, failed, set()
-            if base not in seen_pages:
-                page_number, url = 0, base
-                continue
             break
         except httpx.RequestError as error:
             failure(error, url, windows)
@@ -296,6 +299,8 @@ def archive(client, base, windows, clock, cached, approved, deliver, failures, d
             for s in selected:
                 value = read_value(s, article.text)
                 if value is None:
+                    failures.append(dict(reason="missing_value", locator=link, page=page_number,
+                                         series=[s], period=period))
                     missing_periods.add((s, period))
                     continue
                 rows.append(observation(s, period, value, link, received, disclosed))
@@ -315,9 +320,6 @@ def archive(client, base, windows, clock, cached, approved, deliver, failures, d
             if rows[offset:]:
                 deliver(rows[offset:])
         if not fresh or (oldest and oldest < earliest):
-            if base not in seen_pages:
-                page_number, url = 0, base
-                continue
             break
         if not next_page and base == NBS:
             next_page = urljoin(base, f"index_{page_number+1}.html")
@@ -325,7 +327,10 @@ def archive(client, base, windows, clock, cached, approved, deliver, failures, d
             break
         page_number += 1
         url = next_page
-    if resume:
+        if cursor and cursor["page_number"] > 0:
+            page_number, url = cursor
+            cursor = None
+    if resume and url in seen_pages:
         with database(data_dir, write=True) as db:
             db.execute("DELETE FROM nbs_archive_cursor WHERE series=?", (cursor_key,))
     covered = {(row["series"], row["period_date"]) for row in rows}
