@@ -225,10 +225,12 @@ def test_shenwan_tls_receipts(tmp_path, monkeypatch, entry, fault, expected):
     from test_verify_sources import NOW
 
     certificate = fault if fault in ("expired", "wrong-host") else "valid"
-    with offline_publisher(monkeypatch, certificate, fault) as paths:
+    with offline_publisher(monkeypatch, tmp_path, certificate, fault) as paths:
         monkeypatch.delenv("ROLL_SHENWAN_CA_FILE", raising=False)
         if fault == "default-trust":
             monkeypatch.setenv("SSL_CERT_FILE", str(CERTS / "ca.pem"))
+        elif fault == "configured":
+            (tmp_path / ".env").write_text(f"ROLL_SHENWAN_CA_FILE={CERTS / 'ca.pem'}\n")
         elif fault != "issuer":
             file = {"invalid-file": __file__, "missing-file": tmp_path / "missing"}.get(fault, CERTS / "ca.pem")
             monkeypatch.setenv("ROLL_SHENWAN_CA_FILE", str(file))
@@ -242,6 +244,8 @@ def test_shenwan_tls_receipts(tmp_path, monkeypatch, entry, fault, expected):
         assert expected in receipt
         if expected == "obtained":
             assert source["status"] == expected and any("/trend/" in path for path in paths)
+            if entry == "verify":
+                assert all(event["status_code"] == 200 for event in source["http"])
         else:
             assert source["status"] == "fetch_failed"
             assert bool("TUSHARE_TOKEN" in receipt) == (fault == "issuer")

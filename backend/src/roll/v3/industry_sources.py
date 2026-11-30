@@ -10,6 +10,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+from roll.config import load_runtime_environment
 from roll.v3.market import SHANGHAI
 
 
@@ -59,8 +60,9 @@ class _ShenwanTransport(httpx.BaseTransport):
             self.transport.close()
 
 
-def shenwan_mounts():
-    if os.environ.get("ROLL_SHENWAN_CA_FILE"):
+def shenwan_mounts(transport=None):
+    load_runtime_environment()
+    if transport is None and os.environ.get("ROLL_SHENWAN_CA_FILE"):
         return {"https://www.swsresearch.com": _ShenwanTransport()}
     return {}
 

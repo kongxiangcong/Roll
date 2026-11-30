@@ -307,3 +307,12 @@ def test_audit_identifies_due_mark_for_the_held_symbol(tmp_path, trading_clock, 
     assert report["next_action"] == "sync_market_data"
     assert {"decision_date": "2026-11-02", "reason": "SHADOW_CLOSE_MARK_MISSING",
             "symbol": "600362.SH"} in report["blocking_issues"]
+
+
+def test_audit_requires_a_baseline_visible_today(tmp_path, trading_clock):
+    trading_clock("2026-08-28")
+    report = window(tmp_path, "audit")
+    assert report["next_action"] == "confirm_real_account_baseline"
+    with pytest.raises(ValueError) as exc:
+        run(("review", "register"), data_dir=tmp_path)
+    assert report["blocking_issues"][0]["reason"] == str(exc.value)

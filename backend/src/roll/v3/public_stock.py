@@ -42,6 +42,23 @@ def _history(client, symbol, token, clock):
                               f"https://tushare.pro/document/2?doc_id=335#{symbol}/{current}", received)
 
 
+def _missing_intervals(members, start, end):
+    cursor = date.fromisoformat(start)
+    limit = date.fromisoformat(end)
+    missing = []
+    for interval in sorted((row["value"] for row in members), key=lambda item: item["effective_start"]):
+        left = max(cursor, date.fromisoformat(interval["effective_start"]))
+        right = min(limit, date.fromisoformat(interval["effective_end"]))
+        if left > right:
+            continue
+        if left > cursor:
+            missing.append([cursor.isoformat(), (left - timedelta(days=1)).isoformat()])
+        cursor = right + timedelta(days=1)
+    if cursor <= limit:
+        missing.append([cursor.isoformat(), end])
+    return missing
+
+
 def _sw_data(client, route, params):
     response = client.get(f"{SHENWAN}/{route}/", params=params)
     response.raise_for_status()
@@ -113,9 +130,15 @@ def collect_stock(request, *, client, clock, data_dir):
     if "industry_membership" in request.get("native_series", ()):
         membership_targets = request.get("watch_symbols", ())
     quote_days = {s: set(request["missing_sessions"].get(s, ())) for s in deps if s.startswith("industry:")}
-    end = next((w["end"] for w in request.get("scope", ()) if w["series"] == "industry_membership"),
-               request["as_of"][:10])
-    sync_days = lookback_sessions(end, 121) if "industry_index" in request.get("native_series", ()) else ()
+    scope = next((w for w in request.get("scope", ()) if w["series"] == "industry_membership"), {})
+    end = scope.get("end", request["as_of"][:10])
+    history_days = lookback_sessions(end, 121) if membership_targets else ()
+    start = max(history_days[0] if history_days else end, scope.get("start", ""))
+    if request.get("verification_group") == "industry" and scope:
+        start = scope["start"]
+    elif window := request.get("refresh_range"):
+        start, end = window
+    sync_days = history_days if "industry_index" in request.get("native_series", ()) else ()
     for target in membership_targets:
         members = []
         offset = len(gaps)
@@ -124,20 +147,29 @@ def collect_stock(request, *, client, clock, data_dir):
                 members.extend(_history(client, target, token, clock))
             except SOURCE_ERRORS as error:
                 failure("industry_membership", "Tushare 申万行业历史归属", error)
-        if not any(row["value"]["effective_start"] <= end <= row["value"]["effective_end"] for row in members):
+        missing = _missing_intervals(members, start, end)
+        if missing:
             try:
                 current = next(_members(client, target, clock), None)
                 if current is None:
                     raise ValueError("缺少有据的归属区间")
                 members.append(current)
+                missing = _missing_intervals(members, start, end)
             except SOURCE_ERRORS as error:
                 failure("industry_membership", "申万行业归属与有效期", error, publisher=True)
         observations.extend(members)
+        if missing and members:
+            ranges = "、".join(f"{left} 至 {right}" for left, right in missing)
+            gaps.append(dict(series="industry_membership", reason="fetch_failed",
+                             required_evidence=f"补齐 {target} 在 {ranges} 的有据行业归属"))
         failures = gaps[offset:]
         intervals = [{key: row["value"][key] for key in ("index_symbol", "effective_start", "effective_end")}
                      for row in members]
         status = "partial" if failures else "obtained"
-        receipts.append(dict(series="industry_membership", symbol=target, status=status if members else "fetch_failed",
+        if missing == [[start, end]]:
+            status = "fetch_failed"
+        receipts.append(dict(series="industry_membership", symbol=target, status=status,
+                             window=[start, end], remaining_intervals=missing,
                              source=sorted({r["source"] for r in members}), failures=failures, intervals=intervals))
         for interval in intervals:
             days = {day for day in sync_days if interval["effective_start"] <= day <= interval["effective_end"]}

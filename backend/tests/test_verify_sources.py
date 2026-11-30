@@ -263,13 +263,19 @@ def test_factor_receipt_requires_a_successfully_parsed_event_window(tmp_path, mo
 
 
 def test_nbs_receipt_names_internal_missing_month_and_timeout_page(tmp_path):
+    from roll.v3.research_pipeline import ResearchService
+
+    repaired = False
+
     def upstream(req):
         page = req.url.path.split("/")[-1]
         if page == "index.html":
             return httpx.Response(200, text="".join(
-                f'<a href="cpi{m}.html">2026年{m}月居民消费价格同比上涨</a>' for m in (10, 8)))
+                f'<a href="cpi{m}.html">2026年{m}月居民消费价格同比上涨</a>' for m in ((10, 9, 8) if repaired else (10, 8))))
         if page.startswith("cpi"):
             return httpx.Response(200, text="全国居民消费价格同比上涨0.5%。")
+        if repaired:
+            return httpx.Response(404)
         raise httpx.ReadTimeout("private-value", request=req)
 
     report = verify(tmp_path, upstream, "--source", "macro:cpi_yoy", "--start", "2026-08-01", "--end", "2026-10-31")
@@ -282,6 +288,14 @@ def test_nbs_receipt_names_internal_missing_month_and_timeout_page(tmp_path):
     assert attempt["failures"][0]["locator"].endswith("/index_1.html")
     assert "private-value" not in str(report)
 
+    repaired = True
+    recovered = verify(tmp_path, upstream, "--source", "macro:cpi_yoy", "--start", "2026-08-01", "--end", "2026-10-31")
+    latest = recovered["sources"]["macro:cpi_yoy"]["attempts"][0]
+    assert latest["status"] == "obtained"
+    service = ResearchService(tmp_path / "verify-sources")
+    history = [r for check in service.sync_log() for r in check["request"].get("source_receipts", [])]
+    assert attempt in history and latest in history
+
 
 def test_margin_verification_reports_unpublished_session_without_source_requests(tmp_path):
     def upstream(req):
@@ -293,21 +307,10 @@ def test_margin_verification_reports_unpublished_session_without_source_requests
     assert receipt["attempts"][0]["pending_periods"] == ["2026-11-27"]
 
 
-def test_verification_uses_local_ca_for_publisher_handshake(tmp_path, monkeypatch):
-    from shenwan_tls import CERTS, offline_publisher
-
-    with offline_publisher(monkeypatch) as requests:
-        monkeypatch.setenv("ROLL_SHENWAN_CA_FILE", str(CERTS / "ca.pem"))
-        report = run(["research", "verify-sources", "--source", "industry"], data_dir=tmp_path, clock=lambda: NOW)
-    membership = report["sources"]["industry_membership"]
-    assert membership["status"] == "obtained", membership["gaps"]
-    assert any("/trend/" in path for path in requests)
-    assert all(event["status_code"] == 200 for event in membership["http"])
-
 def test_verification_keeps_non_shenwan_host_on_default_trust(tmp_path, monkeypatch):
     from shenwan_tls import CERTS, HOST, offline_publisher
 
-    with offline_publisher(monkeypatch, hosts=(HOST, "api.tushare.pro")):
+    with offline_publisher(monkeypatch, tmp_path, hosts=(HOST, "api.tushare.pro")):
         # The same certificate is valid for both hosts, signed by the private publisher CA.
         monkeypatch.setenv("TUSHARE_TOKEN", "isolated-history-token")
         monkeypatch.setenv("ROLL_SHENWAN_CA_FILE", str(CERTS / "ca.pem"))
@@ -320,7 +323,11 @@ def test_verification_keeps_non_shenwan_host_on_default_trust(tmp_path, monkeypa
 
 
 def test_verify_prefers_historical_membership_covering_requested_dates(tmp_path, monkeypatch):
-    monkeypatch.setenv("TUSHARE_TOKEN", "historical-access-token")
+    monkeypatch.setenv("TUSHARE_TOKEN", "")
+    monkeypatch.delenv("TUSHARE_TOKEN")
+    config = tmp_path / ".env"
+    config.write_text("TUSHARE_TOKEN=historical-access-token\n")
+    monkeypatch.setenv("ROLL_ENV_FILE", str(config))
     requested = []
 
     def respond(req):
@@ -338,3 +345,64 @@ def test_verify_prefers_historical_membership_covering_requested_dates(tmp_path,
     sample = report["sources"]["industry_membership"]["parsed"]["sample"]
     assert sample["value"]["effective_end"] == "2025-11-27"
     assert "historical-access-token" not in str(report)
+
+
+@pytest.mark.parametrize("old_end,expected,missing", [
+    ("20251122", "partial", [["2025-11-22", "2025-11-24"]]),
+    ("20240101", "fetch_failed", [["2025-11-20", "2025-11-27"]]),
+])
+def test_historical_membership_reports_uncovered_intervals(tmp_path, monkeypatch, old_end, expected, missing):
+    monkeypatch.setenv("TUSHARE_TOKEN", "fixture")
+    publisher_calls = []
+
+    def respond(req):
+        if req.url.host == "api.tushare.pro":
+            old = json.loads(req.content)["params"]["is_new"] == "N"
+            start, end = ("20200102", old_end) if old else ("20251125" if expected == "partial" else "20260101", None)
+            return httpx.Response(200, json={"code": 0, "data": {
+                "fields": ["ts_code", "name", "l2_code", "l2_name", "in_date", "out_date"],
+                "items": [["600362.SH", "江西铜业", "801055.SI", "工业金属", start, end]]}})
+        publisher_calls.append(req.url.path)
+        if req.url.path.endswith("/current/"):
+            rows = [dict(swindexcode="801055", swindexname="工业金属")]
+        elif req.url.path.endswith("component_stocks/"):
+            rows = [dict(stockcode="600362", stockname="江西铜业", beginningdate="2026-01-01")]
+        else:
+            return httpx.Response(200, json={"code": 200, "data": []})
+        return httpx.Response(200, json={"code": 200, "data": {"count": 1, "results": rows}})
+
+    result = verify(tmp_path, respond, "--source", "industry", "--start", "2025-11-20", "--end", "2025-11-27")
+    receipt = result["sources"]["industry_membership"]
+    assert receipt["status"] == expected
+    assert any(path.endswith("/current/") for path in publisher_calls)
+    assert all(attempt["remaining_intervals"] == missing for attempt in receipt["attempts"])
+    assert missing[0][0] in receipt["gaps"][-1]["required_evidence"]
+
+
+@pytest.mark.parametrize("fault", ["directory", "article"])
+def test_nbs_timeout_and_scheduled_month_share_one_scoped_receipt(tmp_path, fault):
+    def upstream(req):
+        path = req.url.path
+        if path.endswith("/bnxxfb/"):
+            body = ('2026年国家统计局主要统计信息发布日程表<table><tr><td>5</td><td>居民消费价格指数月度报告</td>'
+                    + '<td>28/六</td>' * 12 + '</tr><tr>' + '<td>9:30</td>' * 12 + '</tr></table>')
+        elif path.endswith("/index.html"):
+            body = '<a href="sep.html">2026年9月份居民消费价格同比上涨</a>'
+            if fault == "article":
+                body += '<a href="aug.html">2026年8月份居民消费价格同比上涨</a>'
+        elif path.endswith("/sep.html"):
+            body = "全国居民消费价格同比上涨0.5%。"
+        else:
+            raise httpx.ReadTimeout("private-value", request=req)
+        return httpx.Response(200, text=body)
+
+    for end, pending in [("2026-10-31", ["2026-10-31"]), ("2026-09-30", [])]:
+        report = verify(tmp_path / end, upstream, "--source", "macro:cpi_yoy", "--start", "2026-08-01", "--end", end)
+        receipt = report["sources"]["macro:cpi_yoy"]
+        attempt = receipt["attempts"][0]
+        assert receipt["status"] == "partial"
+        assert attempt["pending_periods"] == pending
+        assert attempt["committed_periods"] == ["2026-09-30"]
+        assert attempt["remaining_periods"] == ["2026-08-31", *pending]
+        assert attempt["failures"][0]["reason"] == "timeout"
+        assert bool([gap for gap in receipt["gaps"] if gap["reason"] == "not_yet_published"]) == bool(pending)
