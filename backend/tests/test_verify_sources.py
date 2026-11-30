@@ -283,6 +283,16 @@ def test_nbs_receipt_names_internal_missing_month_and_timeout_page(tmp_path):
     assert "private-value" not in str(report)
 
 
+def test_margin_verification_reports_unpublished_session_without_source_requests(tmp_path):
+    def upstream(req):
+        pytest.fail(f"交易日自身的两融明细尚未到 T+1 披露边界 {req.url}")
+
+    report = verify(tmp_path, upstream, "--source", "margin", "--start", "2026-11-27", "--end", "2026-11-27")
+    receipt = report["sources"]["market:margin_buy"]
+    assert receipt["status"] == "not_yet_published"
+    assert receipt["attempts"][0]["pending_periods"] == ["2026-11-27"]
+
+
 def test_verification_uses_local_ca_for_publisher_handshake(tmp_path, monkeypatch):
     from shenwan_tls import CERTS, offline_publisher
 

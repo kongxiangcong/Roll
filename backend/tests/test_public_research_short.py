@@ -308,3 +308,42 @@ def test_margin_scope_limits_requests_to_published_sessions(tmp_path):
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
         collect_short(request, client=client, clock=lambda: request["as_of"], data_dir=tmp_path)
     assert queried == ["20261126", "20261125"]
+
+
+def test_margin_refresh_keeps_stored_coverage_when_turnover_is_missing(tmp_path, monkeypatch):
+    from datetime import datetime
+    from test_verify_sources import verify
+
+    monkeypatch.setenv("FUYAO_API_KEY", "fixture")
+    day = "2026-11-25"
+    members = ("600000", "601288", "601398", "601939", "601988")
+    damaged = False
+
+    def upstream(req):
+        if req.url.path.endswith("queryMargin.do"):
+            listed = members if req.url.params["detailsDate"] == day.replace("-", "") else []
+            return httpx.Response(200, json={"result": [
+                dict(stockCode=m, opDate=day, rzmre=10) for m in listed]})
+        if req.url.path.endswith("/prices/historical"):
+            sample = dict(date_ms=int(datetime.fromisoformat(day + "T12:00:00+08:00").timestamp() * 1000),
+                          close_price=100, high_price=101, low_price=99, open_price=100,
+                          turnover=100, volume=1, trading_status="trading")
+            absent = damaged and req.url.params["thscode"] == "600000.SH"
+            return httpx.Response(200, json={"code": 0, "data": {"item": [] if absent else [sample]}})
+        if req.url.path.endswith("adjustment-factors"):
+            return httpx.Response(200, json={"code": 0, "data": {"item": []}})
+        raise AssertionError(req.url)
+
+    args = ("--source", "margin", "--start", day, "--end", day)
+    first = verify(tmp_path, upstream, *args)
+    assert first["sources"]["market:margin_buy"]["status"] == "obtained"
+    mixed = verify(tmp_path, upstream, "--source", "margin", "--start", day, "--end", "2026-11-27")
+    receipt = mixed["sources"]["market:margin_buy"]
+    assert receipt["status"] == "partial"
+    assert receipt["attempts"][0]["pending_periods"] == ["2026-11-26", "2026-11-27"]
+    damaged = True
+    retry = verify(tmp_path, upstream, *args)["sources"]["market:margin_buy"]
+    attempt = retry["attempts"][0]
+    assert attempt["committed_periods"] == [] and attempt["covered_periods"] == [day]
+    assert attempt["failures"] == [dict(date=day, reason="missing_turnover")]
+    assert retry["status"] == "partial"

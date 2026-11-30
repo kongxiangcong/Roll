@@ -142,13 +142,18 @@ def collect_short(request, *, client, clock, data_dir, commit=None):
         margin_window = [start, window_end]
         unpublished = [d for d in sessions(start, window_end, extension) if d > previous[-2]]
         margin_days = list(sessions(start, last, extension))
-        if not refresh and margin_days:
+        if not refresh:
             margin_days = margin_days[-252:]
+        if margin_days:
             cached = available_dates(data_dir, series="market:margin_buy", symbol=request["target_id"],
                                      start=margin_days[0], end=margin_days[-1], as_of=request["as_of"],
                                      use_mode=request["purpose"])
-            margin_days = [d for d in margin_days if d not in cached]
+            if not refresh:
+                margin_days = [d for d in margin_days if d not in cached]
         margin_days.reverse()
+        if unpublished and not margin_days:
+            gaps.append(dict(series="market:margin_buy", reason="not_yet_published",
+                             expected_release_window="下一交易日上交所实际发布明细后"))
     for symbol in BANK_POOL:
         if breadth_days:
             days_by_symbol.setdefault(symbol, set()).update([*breadth_days, *margin_days])

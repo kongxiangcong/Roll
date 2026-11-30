@@ -313,6 +313,53 @@ def test_overview_shows_late_native_quote_without_refresh(tmp_path):
         expect(short).to_contain_text("2026-11-26")
 
 
+def test_sync_saves_each_nbs_attempt_and_freezes_recovered_article(tmp_path, monkeypatch):
+    import httpx
+    from roll.v3.market import available_dates
+    from roll.v3.public_research import research_service
+    from roll.v3.research_scenarios import OfflineExecutor
+
+    now = "2026-11-27T18:00:00+08:00"
+    recovered = False
+    series = "macro:cpi_yoy"
+
+    def upstream(req):
+        if req.url.host != "www.stats.gov.cn":
+            return httpx.Response(403)
+        if req.url.path.endswith("/index.html"):
+            body = ('<a href="oct.html">2026年10月居民消费价格同比上涨</a>'
+                    '<a href="sep.html">2026年9月居民消费价格同比上涨</a>')
+        elif req.url.path.endswith("/oct.html"):
+            body = "全国居民消费价格同比上涨0.5%。"
+        elif req.url.path.endswith("/sep.html"):
+            covered = available_dates(tmp_path, series=series, symbol="CN", start="2026-09-01",
+                                      end="2026-10-31", as_of=now, use_mode="LIVE_RUN")
+            assert "2026-10-31" in covered
+            body = "全国居民消费价格同比上涨0.3%。" if recovered else "全国居民消费价格指数"
+        else:
+            return httpx.Response(404)
+        return httpx.Response(200, text=body)
+
+    monkeypatch.setenv("ROLL_ENV", "production")
+    def service():
+        return research_service(tmp_path, clock=lambda: now, transport=httpx.MockTransport(upstream),
+                                executor=OfflineExecutor())
+
+    first = service().sync()
+    prior = next(r for r in first["source_receipts"] if r["series"] == series)
+    assert prior["committed_periods"] == ["2026-10-31"]
+    assert prior["status"] == "partial" and "2026-09-30" in prior["remaining_periods"]
+    assert any(f["locator"].endswith("/sep.html") and f["period"] == "2026-09-30" for f in prior["failures"])
+    recovered = True
+    restart = service()
+    second = restart.sync()
+    latest = next(r for r in second["source_receipts"] if r["series"] == series)
+    assert "2026-09-30" in latest["covered_periods"] and not latest["failures"]
+    assert second["layers"]["market_mid"]["precomputed_metrics"]["series"][series]["previous"] == 0.3
+    old = restart.sync_receipt(first["request_id"])
+    assert old["source_receipts"] == first["source_receipts"]
+
+
 def test_sync_acquires_tracked_historical_membership_with_token(tmp_path, monkeypatch):
     import json
     import httpx
