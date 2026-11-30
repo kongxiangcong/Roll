@@ -12,6 +12,7 @@ from roll.market.calendar import extended_sessions, lookback_sessions
 from roll.v3.market import available_dates
 from roll.v3.market_sources import FUYAO, INDUSTRY_PROXY, TENCENT_KLINE, _bars, _factors, _tencent_bars
 from roll.v3.research_short import INDICES
+from roll.v3.public_receipts import source_receipt
 from roll.v3.storage import database, instant, sessions, timestamp
 
 # A fixed research universe. Its membership is independent of quote availability.
@@ -74,7 +75,7 @@ def _margin(client, day):
         page += 1
 
 
-def collect_short(request, *, client, clock, data_dir):
+def collect_short(request, *, client, clock, data_dir, commit=None):
     deps = {d["series"] for d in request["dependencies"]}
     missing = request["missing_sessions"]
     cutoff = instant(request["as_of"])
@@ -122,6 +123,9 @@ def collect_short(request, *, client, clock, data_dir):
     # SSE publishes daily security detail on the following trading day.
     previous = lookback_sessions(end, 2, extension)
     margin_days = []
+    cached = set()
+    margin_window = None
+    unpublished = []
     if "market:margin_buy" in deps and len(previous) == 2:
         refresh = request.get("refresh_range")
         scope = next((w for w in request.get("scope", ()) if w["series"] == "market:margin_buy"
@@ -134,6 +138,9 @@ def collect_short(request, *, client, clock, data_dir):
             start = (date.fromisoformat(anchor) - timedelta(days=364)).isoformat()
         if scope:
             start, last = max(start, scope["start"]), min(last, scope["end"])
+        window_end = min(end, refresh[1] if refresh else end, scope["end"] if scope else end)
+        margin_window = [start, window_end]
+        unpublished = [d for d in sessions(start, window_end, extension) if d > previous[-2]]
         margin_days = list(sessions(start, last, extension))
         if not refresh and margin_days:
             margin_days = margin_days[-252:]
@@ -142,55 +149,46 @@ def collect_short(request, *, client, clock, data_dir):
                                      use_mode=request["purpose"])
             margin_days = [d for d in margin_days if d not in cached]
         margin_days.reverse()
-    margin = {}
-    for day in margin_days:
-        try:
-            amounts = _margin(client, day)
-            if amounts:
-                margin[day] = amounts
-            elif day == previous[-2]:
-                gaps.append(dict(series="market:margin_buy", reason="not_yet_published",
-                                 expected_release_window="下一交易日上交所实际发布明细后"))
-        except SOURCE_ERRORS:
-            gaps.append(dict(series="market:margin_buy", reason="fetch_failed",
-                             required_evidence=f"上交所融资融券明细 {MARGIN_URL} 与同池同日成交额"))
-            break
     for symbol in BANK_POOL:
-        if breadth_days or margin:
-            days_by_symbol.setdefault(symbol, set()).update([*breadth_days, *margin])
+        if breadth_days:
+            days_by_symbol.setdefault(symbol, set()).update([*breadth_days, *margin_days])
     stopped = set()
     failed_datasets = set()
-    for symbol, days in days_by_symbol.items():
-        if not days:
-            continue
-        upstream = TENCENT_KLINE if symbol == INDUSTRY_PROXY or (symbol in indices and not token) else FUYAO
-        dataset = (upstream, "index" if symbol in indices else "stock" if symbol != INDUSTRY_PROXY else "proxy")
-        rows = []
-        try:
-            if upstream in stopped or dataset in failed_datasets:
-                raise ValueError("该来源的采集已停止")
-            for year in sorted({day[:4] for day in days}):
-                rows.extend(_quotes(client, token, symbol, [d for d in days if d.startswith(year)],
-                                    extension, clock, index=symbol in indices))
-        except SOURCE_ERRORS as error:
-            if (isinstance(error, httpx.RequestError)
-                or isinstance(error, httpx.HTTPStatusError) and error.response.status_code in {401, 403, 429}
-                or isinstance(error, JSONDecodeError) and re.search(
-                    r"验证码|访问验证|安全验证|captcha|access denied|just a moment", error.doc, re.I)):
-                stopped.add(upstream)
-            else:
-                failed_datasets.add(dataset)
-            series = "index:" + symbol if symbol in INDICES else "daily_bar"
-            if series in deps:
-                gaps.append(dict(series=series, reason="source_unconnected" if not token and symbol not in INDICES else "fetch_failed",
-                                 required_evidence=f"核验 {symbol} 原始日线及公司行动，来源扶摇或腾讯指数行情"))
-        native.extend(rows)
-        for row in rows:
-            if row["series"] == "daily_bar":
-                payload = row["payload"]
-                if row["quality"] != "usable":
-                    payload = {"trading_status": "suspended" if payload["trading_status"] == "suspended" else "unknown"}
-                quotes[symbol, row["trade_date"]] = payload
+
+    def load_quotes(windows):
+        for symbol, days in windows.items():
+            if not days:
+                continue
+            upstream = TENCENT_KLINE if symbol == INDUSTRY_PROXY or (symbol in indices and not token) else FUYAO
+            dataset = (upstream, "index" if symbol in indices else "stock" if symbol != INDUSTRY_PROXY else "proxy")
+            rows = []
+            try:
+                if upstream in stopped or dataset in failed_datasets:
+                    raise ValueError("该来源的采集已停止")
+                for year in sorted({day[:4] for day in days}):
+                    rows.extend(_quotes(client, token, symbol, [d for d in days if d.startswith(year)],
+                                        extension, clock, index=symbol in indices))
+            except SOURCE_ERRORS as error:
+                if (isinstance(error, httpx.RequestError)
+                    or isinstance(error, httpx.HTTPStatusError) and error.response.status_code in {401, 403, 429}
+                    or isinstance(error, JSONDecodeError) and re.search(
+                        r"验证码|访问验证|安全验证|captcha|access denied|just a moment", error.doc, re.I)):
+                    stopped.add(upstream)
+                else:
+                    failed_datasets.add(dataset)
+                series = "index:" + symbol if symbol in INDICES else "daily_bar"
+                if series in deps:
+                    gaps.append(dict(series=series, reason="source_unconnected" if not token and symbol not in INDICES else "fetch_failed",
+                                     required_evidence=f"核验 {symbol} 原始日线及公司行动，来源扶摇或腾讯指数行情"))
+            native.extend(rows)
+            for row in rows:
+                if row["series"] == "daily_bar":
+                    payload = row["payload"]
+                    if row["quality"] != "usable":
+                        payload = {"trading_status": "suspended" if payload["trading_status"] == "suspended" else "unknown"}
+                    quotes[symbol, row["trade_date"]] = payload
+
+    load_quotes(days_by_symbol)
     for day in breadth_days:
         bars = {}
         for member in BANK_POOL:
@@ -210,14 +208,45 @@ def collect_short(request, *, client, clock, data_dir):
         else:
             gaps.append(dict(series="market:breadth", reason="fetch_failed" if token else "source_unconnected",
                              required_evidence="扶摇五家银行日线、参考昨收与交易状态"))
-    for day, buys in margin.items():
+    margin_failures = []
+    completed = []
+    need_margin_quotes = not breadth_days
+    for day in margin_days:
+        try:
+            buys = _margin(client, day)
+        except SOURCE_ERRORS as error:
+            reason = "timeout" if isinstance(error, httpx.TimeoutException) else "fetch_failed"
+            margin_failures.append(dict(date=day, reason=reason))
+            gaps.append(dict(series="market:margin_buy", reason="fetch_failed",
+                             required_evidence=f"{day} 上交所融资融券明细 {MARGIN_URL} ({reason})"))
+            break
+        if not buys and day == previous[-2]:
+            unpublished.append(day)
+            gaps.append(dict(series="market:margin_buy", reason="not_yet_published",
+                             expected_release_window="下一交易日上交所实际发布明细后"))
+            continue
+        if need_margin_quotes and set(buys) == set(BANK_POOL):
+            load_quotes({member: margin_days for member in BANK_POOL})
+            need_margin_quotes = False
         amounts = [quotes.get((symbol, day), {}).get("amount") for symbol in BANK_POOL]
         if set(buys) != set(BANK_POOL) or None in amounts:
+            margin_failures.append(dict(date=day, reason="incomplete_members" if set(buys) != set(BANK_POOL) else "missing_turnover"))
             gaps.append(dict(series="market:margin_buy", reason="fetch_failed",
                              required_evidence=f"{day} 上交所逐证券融资买入额及扶摇同池成交额"))
             continue
-        observations.append(_record("market:margin_buy", day, dict(pool=POOL_NAME, members=list(BANK_POOL),
+        row = _record("market:margin_buy", day, dict(pool=POOL_NAME, members=list(BANK_POOL),
                                     buy_amount=sum(buys.values()), turnover=sum(map(float, amounts))),
                                     "上交所两融明细 / 扶摇行情", MARGIN_URL + "?detailsDate=" + day.replace("-", ""),
-                                    clock, "元", POOL_NAME))
-    return dict(native_observations=native, observations=observations, gaps=gaps, stopped_sources=stopped)
+                                    clock, "元", POOL_NAME)
+        completed.append(day)
+        if commit:
+            commit([row])
+        else:
+            observations.append(row)
+    receipts = []
+    if margin_window:
+        receipts.append(source_receipt("上交所", "market:margin_buy", margin_window,
+                                       set(margin_days) | cached | set(unpublished), cached, completed,
+                                       margin_failures, unpublished))
+    return dict(native_observations=native, observations=observations, gaps=gaps,
+                stopped_sources=stopped, source_receipts=receipts)

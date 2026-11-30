@@ -7,7 +7,7 @@ from roll.v3.market import append_observations
 from roll.v3.overview import build_market_watchlist, tracked_symbols
 from roll.v3.research_local_inputs import imported_documents
 from roll.v3.research_materials import material_records
-from roll.v3.research_series import _observation_records, series_request, storage_key
+from roll.v3.research_series import _observation_records, acquire_series, series_request, storage_key
 from roll.v3.review import DecisionLedger
 from roll.v3.storage import timestamp
 
@@ -36,7 +36,7 @@ def prepare_sync(service, request, *, acquire=True, completion_clock=None):
     try:
         if acquire and service.provider:
             incoming, names = series_request(path, deps, request)
-            batch = service.provider(incoming)
+            batch = acquire_series(service.provider, incoming, path, names)
     except (OSError, TimeoutError) as error:
         batch = {"gaps": [dict(series=dep["series"], reason="fetch_failed",
                                required_evidence=f"重新获取 {dep['series']}（{type(error).__name__}）") for dep in deps]}
@@ -69,6 +69,7 @@ def prepare_sync(service, request, *, acquire=True, completion_clock=None):
                                         payload=dict(title=item["title"], disclosed_at=item.get("disclosed_at"),
                                                      metadata_only=True)))
     ingestion = append_observations(path, [*batch.get("native_observations", []), *records])
+    ingestion["appended"] += batch.get("segment_appended", 0)
     etf_options = {k: v for k, v in (request.get("etf") or {}).items() if k in ("trade_date", "basket_version")}
     watchlist = build_market_watchlist(path, as_of=cutoff)
     ledger = DecisionLedger(path)
@@ -77,11 +78,13 @@ def prepare_sync(service, request, *, acquire=True, completion_clock=None):
     status = {symbol: {**service.stock_status(symbol, as_of=cutoff, purpose=request["purpose"]),
                        "has_open_condition": bool(open_conditions[symbol]), "has_followup": bool(followups[symbol])}
               for symbol in symbols}
-    reports = dict(ingestion=ingestion, watchlist=watchlist, industry=build_industry_report(path, as_of=cutoff),
+    reports = dict(source_receipts=batch.get("source_receipts", []), ingestion=ingestion, watchlist=watchlist, industry=build_industry_report(path, as_of=cutoff),
                    etf=build_etf_daily_report(path, as_of=cutoff, **etf_options), conditions=open_conditions, followups=followups,
                    stock_status=status)
 
     def prefetched(layer):
-        return {"gaps": batch.get("gaps", []), "materials": _materials_for(materials, layer)}
+        wanted = {d["series"] for d in layer["dependencies"]}
+        return {"gaps": batch.get("gaps", []), "materials": _materials_for(materials, layer),
+                "source_receipts": [r for r in batch.get("source_receipts", []) if r["series"] in wanted]}
 
     return reports, prefetched

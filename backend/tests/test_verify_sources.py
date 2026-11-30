@@ -260,3 +260,24 @@ def test_factor_receipt_requires_a_successfully_parsed_event_window(tmp_path, mo
     if expected == "obtained":
         assert report["status"] == "passed"
         assert receipt["gaps"] == []
+
+
+def test_nbs_receipt_names_internal_missing_month_and_timeout_page(tmp_path):
+    def upstream(req):
+        page = req.url.path.split("/")[-1]
+        if page == "index.html":
+            return httpx.Response(200, text="".join(
+                f'<a href="cpi{m}.html">2026年{m}月居民消费价格同比上涨</a>' for m in (10, 8)))
+        if page.startswith("cpi"):
+            return httpx.Response(200, text="全国居民消费价格同比上涨0.5%。")
+        raise httpx.ReadTimeout("private-value", request=req)
+
+    report = verify(tmp_path, upstream, "--source", "macro:cpi_yoy", "--start", "2026-08-01", "--end", "2026-10-31")
+    receipt = report["sources"]["macro:cpi_yoy"]
+    assert receipt["status"] == "partial"
+    attempt = receipt["attempts"][0]
+    assert attempt["committed_periods"] == ["2026-08-31", "2026-10-31"]
+    assert attempt["remaining_periods"] == ["2026-09-30"]
+    assert attempt["failures"][0]["reason"] == "timeout"
+    assert attempt["failures"][0]["locator"].endswith("/index_1.html")
+    assert "private-value" not in str(report)

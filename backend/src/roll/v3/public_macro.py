@@ -3,12 +3,12 @@ import calendar
 import re
 from datetime import date, timedelta
 from html.parser import HTMLParser
-from itertools import count
 from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from roll.v3.storage import instant, session_time, timestamp
+from roll.v3.public_receipts import source_receipt
+from roll.v3.storage import database, instant, session_time, timestamp
 
 PBC = "https://www.pbc.gov.cn/diaochatongjisi/116219/116225/index.html"
 NBS = "https://www.stats.gov.cn/sj/zxfb/index.html"
@@ -191,15 +191,43 @@ def fetch_page(client, url):
     return ReleaseHTML(response.text)
 
 
-def archive(client, base, windows, clock, cached, approved):
+def statistical_months(start, end):
+    month = date.fromisoformat(start).replace(day=1)
+    while (last := period_end(month.year, month.month)) <= end:
+        yield last
+        month = date.fromisoformat(last) + timedelta(days=1)
+
+
+def archive(client, base, windows, clock, cached, approved, deliver, failures, data_dir, resume):
+    # An archive page is only a discovery hint. After reaching the tail, revisit
+    # the head so that moved links and fresh revisions are still discovered.
+    cursor_key = ",".join(sorted(windows))
+    page_number, url = 0, base
+    if resume:
+        with database(data_dir) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS nbs_archive_cursor (
+                series TEXT PRIMARY KEY, page_number INTEGER NOT NULL, url TEXT NOT NULL)""")
+            cursor = db.execute("SELECT page_number, url FROM nbs_archive_cursor WHERE series=?",
+                                (cursor_key,)).fetchone()
+            if cursor:
+                page_number, url = cursor
+
+    def failure(error, locator, affected, period=None):
+        failures.append(dict(reason="timeout" if isinstance(error, httpx.TimeoutException) else "fetch_failed",
+                             locator=locator, page=page_number, series=list(affected), period=period))
+
+    def remember():
+        if resume:
+            with database(data_dir, write=True) as db:
+                db.execute("INSERT OR REPLACE INTO nbs_archive_cursor VALUES (?,?,?)", (cursor_key, page_number, url))
+
     rows, failed, found = [], set(), set()
     missing_periods = set()
     visited = set()
     earliest = min(w[0] for w in windows.values())
-    url = base
     seen_pages = set()
     seen_articles = set()
-    for page_number in count():
+    while True:
         if url in seen_pages:
             break
         seen_pages.add(url)
@@ -208,10 +236,17 @@ def archive(client, base, windows, clock, cached, approved):
         except httpx.HTTPStatusError as error:
             if page_number == 0 or error.response.status_code != 404:
                 failed.update(windows)
+                failure(error, url, windows)
+                remember()
+                return rows, failed, set()
+            if base not in seen_pages:
+                page_number, url = 0, base
+                continue
             break
-        except httpx.RequestError:
-            failed.update(windows)
-            break
+        except httpx.RequestError as error:
+            failure(error, url, windows)
+            remember()
+            return rows, set(windows), set()
         oldest = None
         fresh = False
         next_page = None
@@ -247,13 +282,17 @@ def archive(client, base, windows, clock, cached, approved):
                 article = fetch_page(client, link)
                 received = timestamp(clock())
                 disclosed = publication(article)
-            except httpx.RequestError:
+            except httpx.RequestError as error:
+                failure(error, link, selected, period)
+                remember()
                 return rows, set(windows), set()
             except (httpx.HTTPStatusError, ValueError) as error:
+                failure(error, link, selected, period)
                 missing_periods.update((s, period) for s in selected)
                 if isinstance(error, httpx.HTTPStatusError) and error.response.status_code in (401, 403, 429):
                     return rows, set(windows), set()
                 continue
+            offset = len(rows)
             for s in selected:
                 value = read_value(s, article.text)
                 if value is None:
@@ -270,13 +309,25 @@ def archive(client, base, windows, clock, cached, approved):
                     for month, number in history.items():
                         if approved[s][0] <= month <= approved[s][1]:
                             rows.append(observation(s, month, number, ref, received, disclosed, new_basis=True))
+            for row in rows[offset:]:
+                if row["series"] == PMI:
+                    row["release_period"] = period
+            if rows[offset:]:
+                deliver(rows[offset:])
         if not fresh or (oldest and oldest < earliest):
+            if base not in seen_pages:
+                page_number, url = 0, base
+                continue
             break
         if not next_page and base == NBS:
             next_page = urljoin(base, f"index_{page_number+1}.html")
         if not next_page or next_page == url:
             break
+        page_number += 1
         url = next_page
+    if resume:
+        with database(data_dir, write=True) as db:
+            db.execute("DELETE FROM nbs_archive_cursor WHERE series=?", (cursor_key,))
     covered = {(row["series"], row["period_date"]) for row in rows}
     failed.update(key for key, _ in missing_periods - covered)
     eligible = windows.keys() - failed if found or seen_articles else set()
@@ -314,7 +365,7 @@ def scheduled_releases(client, cutoff, candidates, rows):
     return windows
 
 
-def collect_macro(request, *, client, clock, data_dir):
+def collect_macro(request, *, client, clock, data_dir, commit=None):
     """Resolve only requested market series and limit revision scans to the supplied periods."""
     windows = {}
     approved = {}
@@ -332,7 +383,8 @@ def collect_macro(request, *, client, clock, data_dir):
         if revisions and not refresh:
             periods = request.get("covered_periods", {}).get(series, [])
             cached[series] = set(periods) - set(revisions)
-            start = max(start, min(revisions))
+            if series in (M1, TSF):
+                start = max(start, min(revisions))
             # Revisit holes between observed months as well as the recent revision window.
             for earlier, later in zip(periods, periods[1:]):
                 next_month = (date.fromisoformat(earlier).replace(day=28) + timedelta(days=4)).replace(day=1)
@@ -341,19 +393,25 @@ def collect_macro(request, *, client, clock, data_dir):
                     break
         if start <= end:
             windows[series] = (start, end)
-    observations, gaps = [], []
+    observations, gaps, receipts = [], [], []
     for url, series in ((PBC, (TSF, M1)), (NBS, (PMI, CPI, PPI))):
         relevant = {key: windows[key] for key in series if key in windows}
         if not relevant:
             continue
-        rows, failed, eligible = archive(client, url, relevant, clock, cached, approved)
+        def deliver(rows):
+            if request.get("purpose") == "RECONSTRUCTED_RESEARCH":
+                for row in rows:
+                    if disclosed := row["disclosed_at"]:
+                        row.update(approved_window=approved[row["series"]],
+                                   assumed_available_at=timestamp(release_time(disclosed)),
+                                   availability_assumption="按冻结场景窗口重建，假定现存月报的该版本于注明的披露时间可得；仅日期按北京时间15:05，含修订风险。")
+            if commit and url == NBS:
+                commit(rows)
+
+        failures = []
+        rows, failed, eligible = archive(client, url, relevant, clock, cached, approved, deliver, failures, data_dir,
+                                         url == NBS and not request.get("refresh_range"))
         waiting = scheduled_releases(client, instant(request["as_of"]), eligible, rows) if url == NBS else {}
-        if request.get("purpose") == "RECONSTRUCTED_RESEARCH":
-            for row in rows:
-                if disclosed := row["disclosed_at"]:
-                    row.update(approved_window=approved[row["series"]],
-                               assumed_available_at=timestamp(release_time(disclosed)),
-                               availability_assumption="按冻结场景窗口重建，假定现存月报的该版本于注明的披露时间可得；仅日期按北京时间15:05，含修订风险。")
         observations.extend(rows)
         for key in relevant:
             history = [r for r in rows if r["series"] == key]
@@ -362,6 +420,17 @@ def collect_macro(request, *, client, clock, data_dir):
                 release = release_time(disclosed)
                 if release > instant(request["as_of"]):
                     waiting[key] = release.isoformat()
+            if url == NBS:
+                window = approved[key]
+                expected = list(statistical_months(*window))
+                completed = [r["period_date"] for r in history]
+                previous = request.get("covered_periods", {}).get(key, [])
+                pending = []
+                if key in waiting:
+                    day = instant(request["as_of"]).date()
+                    pending = [period_end(day.year, day.month) if key == PMI else str(day.replace(day=1) - timedelta(days=1))]
+                receipts.append(source_receipt(url, key, window, expected, previous, completed,
+                                               [f for f in failures if key in f["series"]], pending))
         for key, window in waiting.items():
             failed.discard(key)
             gaps.append(dict(series=key, reason="not_yet_published", expected_release_window=window))
@@ -374,4 +443,5 @@ def collect_macro(request, *, client, clock, data_dir):
         if last.get(key) != row["value"]:
             versions.append(row)
             last[key] = row["value"]
-    return {"observations": versions, "gaps": gaps}
+    remaining = [r for r in versions if not commit or r["series"] in (TSF, M1)]
+    return {"observations": remaining, "gaps": gaps, "source_receipts": receipts}

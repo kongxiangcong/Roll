@@ -147,6 +147,14 @@ def test_margin_uses_same_bank_pool_and_preceding_sessions_then_replays_as_of(tm
             requested.append(day)
             result = [{"stockCode": m, "opDate": day, "rzmre": "20"} for m in members] if day in {
                 d.replace("-", "") for d in trading_days} else []
+            if damaged[0] and day == trading_days[-4].replace("-", ""):
+                if q["pageHelp.pageNo"] == "2":
+                    from roll.v3.market import available_dates
+                    committed = available_dates(tmp_path, series="market:margin_buy", symbol="CN",
+                                                start=trading_days[-4], end=latest, as_of=now[0], use_mode="LIVE_RUN")
+                    assert committed == {trading_days[-3]}
+                    raise httpx.ReadTimeout("offline detail page", request=req)
+                return httpx.Response(200, json={"result": result[:2], "pageHelp": {"pageCount": 2}})
             return httpx.Response(200, json={"result": result})
         if req.url.path.endswith("/prices/historical"):
             rows = []
@@ -174,8 +182,11 @@ def test_margin_uses_same_bank_pool_and_preceding_sessions_then_replays_as_of(tm
     assert partial["breadth"]["expected_count"] == 5 and partial["breadth"]["effective_count"] == 3
     assert partial["financing"]["period_date"] == trading_days[-3]
     assert len(small_index_pages) == 2
+    requested.clear()
     damaged[0] = False
     first = run(command, **opts)
+    assert trading_days[-3].replace("-", "") not in requested
+    assert trading_days[-4].replace("-", "") in requested
     assert first["precomputed_metrics"]["breadth"]["effective_count"] == 5
     financing = first["precomputed_metrics"]["financing"]
     assert financing["period_date"] == prior and financing["buy_share"] == .2

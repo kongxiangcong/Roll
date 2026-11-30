@@ -15,6 +15,9 @@ class PublicResearchProvider:
         self.data_dir, self.clock, self.transport = data_dir, clock, transport
 
     def __call__(self, request):
+        return self.acquire(request, None)
+
+    def acquire(self, request, commit):
         series = {dep["series"] for dep in request["dependencies"]}
         collectors = []
         if series & {"index:000300.SH", "index:000852.SH", "market:breadth", "market:margin_buy", "daily_bar"}:
@@ -30,7 +33,7 @@ class PublicResearchProvider:
         if request["target_type"] in {"stock", "industry"} or request.get("watch_symbols"):
             from roll.v3.public_stock import collect_stock
             collectors.append(collect_stock)
-        batch = dict(observations=[], native_observations=[], materials=[], gaps=[])
+        batch = dict(observations=[], native_observations=[], materials=[], gaps=[], source_receipts=[])
         # Access denials apply to the rest of this acquisition, including another
         # collector sharing the same credential. Independent SSE datasets have
         # separate endpoints and can still provide evidence.
@@ -50,7 +53,8 @@ class PublicResearchProvider:
         with httpx.Client(transport=self.transport, timeout=20, headers={"User-Agent": BROWSER}, follow_redirects=False,
                           event_hooks={"request": [authorize], "response": [after_response]}) as client:
             for collect in collectors:
-                result = collect(request, client=client, clock=self.clock, data_dir=self.data_dir)
+                options = {"commit": commit} if collect.__name__ in {"collect_macro", "collect_short"} else {}
+                result = collect(request, client=client, clock=self.clock, data_dir=self.data_dir, **options)
                 denied.update(source_scope(httpx.URL(url)) for url in result.get("stopped_sources", ()))
                 for key in batch:
                     batch[key].extend(result.get(key, []))

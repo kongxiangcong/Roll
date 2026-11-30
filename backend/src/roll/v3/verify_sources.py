@@ -131,6 +131,9 @@ class Acquisition:
         self.rows = defaultdict(dict)
 
     def __call__(self, request):
+        return self.acquire(request, None)
+
+    def acquire(self, request, commit):
         batch = dict(observations=[], native_observations=[], materials=[], gaps=[])
         deps = {d["series"]: d for d in request["dependencies"]}
         for group, keys in GROUPS.items():
@@ -172,10 +175,17 @@ class Acquisition:
                 incoming["disclosure_window"] = [start, end]
             offset = len(self.transport.events)
             skipped = len(self.transport.skipped)
-            response = self.provider(incoming)
+            streamed = []
+
+            def record_segment(rows):
+                commit(rows)
+                streamed.extend(rows)
+
+            response = self.provider.acquire(incoming, record_segment if commit else None)
             recipients = wanted & chosen or chosen
             for key in recipients:
                 rec = self.receipts[key]
+                rec.setdefault("attempts", []).extend(r for r in response.get("source_receipts", []) if r["series"] == key)
                 rec["http"].extend(self.transport.events[offset:])
                 if stopped := self.transport.skipped[skipped:]:
                     rec.setdefault("stopped_sources", []).extend(stopped)
@@ -185,7 +195,7 @@ class Acquisition:
                     if gap["series"] == key or (group == "industry" and gap["series"].startswith("industry:")):
                         if gap not in rec["gaps"]:
                             rec["gaps"].append(gap)
-                for row in response.get("observations", []) + response.get("native_observations", []) + response.get("materials", []):
+                for row in streamed + response.get("observations", []) + response.get("native_observations", []) + response.get("materials", []):
                     series = row.get("series", DISCLOSURE)
                     if series == "daily_bar" and row.get("symbol") in ("000300.SH", "000852.SH"):
                         series = "index:" + row["symbol"]
@@ -307,6 +317,8 @@ def verify_sources(args, path):
                                         required_evidence="核验统计期、可见时点及交付的快照选择范围"))
         if rec["gaps"]:
             rec["status"] = rec["gaps"][-1]["reason"]
+        if rec.get("attempts") and rec["attempts"][-1]["status"] == "partial" and rec["status"] != "not_yet_published":
+            rec["status"] = "partial"
         if rec["required"] and (rec["status"] != "obtained" or any(
                 g.get("blocking") for d in rec["deliveries"] for g in d["gaps"])):
             required_failures.append(key)

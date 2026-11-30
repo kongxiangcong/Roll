@@ -37,7 +37,8 @@ def _breadth(record):
                if symbol in members and bar.get("pre_close") and bar.get("close")
                and bar.get("trading_status", "trading") == "trading"]
     return {"period_date": record["period_date"], "pool": pool["pool"], "expected_count": len(members),
-            "effective_count": len(changes),
+            "effective_count": len(changes), "share_denominator": len(changes),
+            "members": pool["members"], "partial": pool.get("partial", False),
             "advancing_share": sum(x > 0 for x in changes) / len(changes) if changes else None,
             "declining_share": sum(x < 0 for x in changes) / len(changes) if changes else None}
 

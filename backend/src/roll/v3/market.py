@@ -11,7 +11,7 @@ from roll.v3.etf_observations import (
     DISCLOSURE_SELECTION_RULES, DISCLOSURE_SERIES, ETF_SELECTION_RULES, ETF_SERIES, disclosure_observation,
     etf_observation, etf_visible_at, select_etf_observation,
 )
-from roll.v3.storage import SHANGHAI, database, ensure_schema, instant
+from roll.v3.storage import SHANGHAI, database, ensure_schema, instant, session_time
 
 
 STRICT_HISTORICAL_AS_OF = 'STRICT_HISTORICAL_AS_OF'
@@ -295,12 +295,22 @@ def _visible_at(row, snapshot):
 
 def _current_versions(rows, snapshot, cutoff, *, separate_items=False):
     current = {}
+    ranks = {}
     for row in rows:
         visible_at = _visible_at(row, snapshot)
         if visible_at is None or visible_at > cutoff:
             continue
         key = (row['source'], row['item_id']) if separate_items else row['source']
-        if key not in current or (visible_at, row['seq']) > (current[key][0], current[key][1]['seq']):
+        # NBS tables restate earlier PMI months. A later download of an
+        # older release must not displace a newer visible publication.
+        release = ""
+        if row['series'] == 'macro:pmi_new_orders' and row['source'] == '国家统计局':
+            payload = json.loads(row['payload'])
+            release = payload.get('disclosed_at') or payload.get('release_period') or row['trade_date']
+            release = utc_timestamp(session_time(release, 15, 5) if len(release) == 10 else release)
+        rank = release, visible_at, row['seq']
+        if key not in ranks or rank > ranks[key]:
+            ranks[key] = rank
             current[key] = (visible_at, row)
     return current
 

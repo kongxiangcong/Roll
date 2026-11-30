@@ -70,12 +70,28 @@ def series_request(data_dir, dependencies, request):
             "revision_periods": {key: days[-3:] for key, days in covered_periods.items()}}, names
 
 
+def acquire_series(provider, request, data_dir, names):
+    if not provider:
+        return {}
+    if not hasattr(provider, "acquire"):
+        return provider(request)
+    appended = 0
+
+    def commit(rows):
+        nonlocal appended
+        records = _observation_records(rows, request["target_id"], names)
+        appended += append_observations(data_dir, records)["appended"]
+
+    batch = provider.acquire(request, commit)
+    return {**batch, "segment_appended": appended}
+
+
 def ensure_series_ready(data_dir, dependencies, request, provider, *, completion_clock=None):
     incoming, names = series_request(data_dir, dependencies, request)
     scope = incoming["scope"]
     end = instant(request["as_of"]).date()
     try:
-        response = provider(incoming) if provider else {}
+        response = acquire_series(provider, incoming, data_dir, names)
     except (OSError, TimeoutError) as error:
         response = {"gaps": [dict(series=d["series"], reason="fetch_failed",
                                   required_evidence=f"重新获取 {d['series']}（{type(error).__name__}）") for d in dependencies]}
@@ -234,6 +250,7 @@ def _observation_records(observations, target_id, names):
                             assumed_available_at=row.get("assumed_available_at"),
                             unit=native_unit, payload={**(row["value"] if series in ("daily_bar", "industry_membership", "adjustment_factor") else
                             {"scenario_value": row["value"]}),
+                            **({"release_period": row["release_period"]} if "release_period" in row else {}),
                             **({"queried_history_start": row["queried_history_start"]} if "queried_history_start" in row else {}),
                             "scenario_unit": row["unit"], "approved_window": row.get("approved_window"), "content_hash": content_hash, "version_hash": version,
                             "basis_version": row["basis_version"], "disclosed_at": row.get("disclosed_at")}))

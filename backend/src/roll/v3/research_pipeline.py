@@ -240,6 +240,8 @@ class ResearchService:
             dependencies = dependencies + extra_dependencies
         snapshot, rows, coverage, response = ensure_series_ready(
             self.data_dir, dependencies, request, provider, completion_clock=completion_clock)
+        if receipts := response.get("source_receipts"):
+            request["source_receipts"] = receipts
         metrics = scenario.calculate(response["calculation_rows"], snapshot["calendar_extension"])
         methods = dict(calc_version=scenario.calc_version, prompt_version=scenario.prompt_version,
                        executor_model_id=getattr(self.executor, "model_id", "offline@v1"))

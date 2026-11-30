@@ -248,7 +248,10 @@ def test_manufacturing_table_revises_prior_month_with_latest_month_fixed(tmp_pat
 
     def releases(request):
         if request.url.path == "/sj/zxfb/index.html":
-            body = '<a href="orders.html">2025年3月中国采购经理指数运行情况</a>'
+            body = ('<a href="orders.html">2025年3月中国采购经理指数运行情况</a>'
+                    '<a href="feb.html">2025年2月中国采购经理指数运行情况</a>')
+        elif request.url.path.endswith("feb.html"):
+            body = '<meta name="PubDate" content="2025/02/28 09:30">一、中国制造业采购经理指数运行情况 新订单指数为47.0%。'
         elif request.url.path.endswith("orders.html"):
             body = f"""<meta name="PubDate" content="2025/03/31 09:30">
             一、中国制造业采购经理指数运行情况 新订单指数为51.8%。
@@ -265,8 +268,12 @@ def test_manufacturing_table_revises_prior_month_with_latest_month_fixed(tmp_pat
     first = research(tmp_path, releases, "2025-04-01T16:00:00+08:00")
     metric = first["precomputed_metrics"]["series"]["macro:pmi_new_orders"]
     assert (metric["previous"], metric["current"]) == (48.5, 51.8)
+    repeated = research(tmp_path, releases, "2025-04-01T17:00:00+08:00")
+    assert repeated["public_input"]["snapshot"]["max_seq"] == first["public_input"]["snapshot"]["max_seq"]
     previous[0] = "49.3"
     now = research(tmp_path, releases, "2025-04-02T16:00:00+08:00")
+    replay = run(["research", "replay", first["result_id"]], data_dir=tmp_path)
+    assert replay["precomputed_metrics"]["series"]["macro:pmi_new_orders"]["previous"] == 48.5
     assert now["precomputed_metrics"]["series"]["macro:pmi_new_orders"]["previous"] == 49.3
 
 
@@ -374,3 +381,39 @@ def test_recovered_older_month_is_acquired_outside_latest_three_revisions(tmp_pa
     repaired[0] = True
     second = research(tmp_path, archive, "2025-11-02T17:00:00+08:00")
     assert "2025-02-28" in {r["period_date"] for r in second["public_input"]["observations"]}
+
+
+def test_page_timeout_leaves_prior_articles_committed_and_resumes_older_months(tmp_path):
+    from roll.v3.market import available_dates
+
+    now = "2025-11-20T18:00:00+08:00"
+    timed_out = True
+    articles = []
+
+    def upstream(req):
+        if req.url.host != "www.stats.gov.cn":
+            return httpx.Response(404)
+        page = req.url.path.split("/")[-1]
+        if page == "index.html":
+            months = [10, 9, 8, 7, 5]
+        elif page == "index_1.html":
+            stored = available_dates(tmp_path, series="macro:cpi_yoy", symbol="CN", start="2025-01-01",
+                                     end="2025-11-20", as_of=now, use_mode="LIVE_RUN")
+            assert {"2025-05-31", "2025-07-31", "2025-10-31"} <= stored
+            if timed_out:
+                raise httpx.ReadTimeout("offline", request=req)
+            months = [6, 4]
+        elif page.startswith("cpi"):
+            articles.append(page)
+            return httpx.Response(200, text="全国居民消费价格同比上涨0.5%。")
+        else:
+            return httpx.Response(404)
+        return httpx.Response(200, text="".join(
+            f'<a href="cpi{m}.html">2025年{m}月居民消费价格同比上涨</a>' for m in months))
+
+    research(tmp_path, upstream, now)
+    timed_out = False
+    articles.clear()
+    result = research(tmp_path, upstream, now)
+    assert set(articles) == {f"cpi{m}.html" for m in [10, 9, 8, 6, 4]}
+    assert len(result["public_input"]["observations"]) == 7
