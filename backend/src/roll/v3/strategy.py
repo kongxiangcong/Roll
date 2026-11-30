@@ -311,10 +311,32 @@ class StrategyRegistry:
             ).fetchone()
             return _run(row)
 
-    def record_forward_result(self, version, *, signoff_id, verdict, recorded_at=None):
-        """Attach the evaluator's verdict to an existing, matured live shadow window."""
+    def forward_evidence(self, entry, signoff_id, recorded_at, db):
+        """Apply the same prerequisites to a readiness query and an explicit verdict."""
         from roll.v3.forward_window import strategy_evidence
 
+        historical = entry["acceptance"]["independent_run"]
+        reasons = []
+        if not historical or historical["verdict"] != "pass":
+            reasons.append("策略前向复核须建立在独立历史验收通过之后")
+        if signoff_id is None:
+            reasons.append("策略前向复核须有已显式签收的 M0b 窗口")
+        if reasons:
+            return None, reasons
+        try:
+            evidence = strategy_evidence(
+                self.data_dir, signoff_id, version=entry["strategy"]["version"], symbols=entry["scope"]["symbols"],
+                minimum=entry["protocol"]["evaluation"]["min_forward_sessions"], as_of=recorded_at, db=db,
+            )
+        except ValueError as exc:
+            return None, [str(exc)]
+        first = utc_timestamp(evidence["first_decision_at"])
+        if evidence["session_dates"][0] <= historical["end"] or first <= historical["recorded_at"]:
+            return None, ["前向观察须在独立历史验收完成后开始"]
+        return evidence, []
+
+    def record_forward_result(self, version, *, signoff_id, verdict, recorded_at=None):
+        """Attach the evaluator's verdict to an existing, matured live shadow window."""
         if verdict not in ("pass", "fail", "insufficient"):
             raise ValueError("前向结论须为 pass、fail 或 insufficient")
         recorded_at = utc_timestamp(recorded_at)
@@ -322,16 +344,9 @@ class StrategyRegistry:
             ensure_schema(db, _SCHEMA)
             row = _require_version(db, version, recorded_at)
             entry = _registration(db, row, recorded_at)
-            historical = entry["acceptance"]["independent_run"]
-            if not historical or historical["verdict"] != "pass":
-                raise ValueError("策略前向复核须建立在独立历史验收通过之后")
-            evidence = strategy_evidence(
-                self.data_dir, signoff_id, version=version, symbols=entry["scope"]["symbols"],
-                minimum=entry["protocol"]["evaluation"]["min_forward_sessions"], as_of=recorded_at, db=db,
-            )
-            first = utc_timestamp(evidence["first_decision_at"])
-            if evidence["session_dates"][0] <= historical["end"] or first <= historical["recorded_at"]:
-                raise ValueError("前向观察须在独立历史验收完成后开始")
+            evidence, reasons = self.forward_evidence(entry, signoff_id, recorded_at, db)
+            if reasons:
+                raise ValueError("；".join(reasons))
             detail = {"verdict": verdict, "evidence_ref": f"m0b:{signoff_id}", **evidence}
             last = entry["forward_review"]
             if not last or any(last.get(key) != value for key, value in detail.items()):
