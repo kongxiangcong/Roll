@@ -249,7 +249,7 @@ def archive(client, base, windows, clock, cached, approved, deliver, failures, d
         except httpx.RequestError as error:
             failure(error, url, windows)
             remember()
-            return rows, set(windows), set()
+            return rows, set(windows), set(windows) if isinstance(error, httpx.TimeoutException) else set()
         oldest = None
         fresh = False
         next_page = None
@@ -288,7 +288,7 @@ def archive(client, base, windows, clock, cached, approved, deliver, failures, d
             except httpx.RequestError as error:
                 failure(error, link, selected, period)
                 remember()
-                return rows, set(windows), set()
+                return rows, set(windows), set(windows) if isinstance(error, httpx.TimeoutException) else set()
             except (httpx.HTTPStatusError, ValueError) as error:
                 failure(error, link, selected, period)
                 missing_periods.update((s, period) for s in selected)
@@ -339,11 +339,12 @@ def archive(client, base, windows, clock, cached, approved, deliver, failures, d
     return rows, failed | (windows.keys() - found), eligible
 
 
-def scheduled_releases(client, cutoff, candidates, rows):
+def scheduled_releases(client, cutoff, candidates, rows, scopes):
     day = cutoff.date()
     expected = {PMI: period_end(day.year, day.month),
                 CPI: str(day.replace(day=1) - timedelta(days=1)), PPI: str(day.replace(day=1) - timedelta(days=1))}
-    pending = {s for s in candidates if not any(r["series"] == s and r["period_date"] >= expected[s] for r in rows)}
+    pending = {s for s in candidates if scopes[s][0] <= expected[s] <= scopes[s][1]
+               and not any(r["series"] == s and r["period_date"] >= expected[s] for r in rows)}
     if not pending:
         return {}
     try:
@@ -366,7 +367,8 @@ def scheduled_releases(client, cutoff, candidates, rows):
             except ValueError:
                 continue
             if release > cutoff:
-                windows[labels[row[1]]] = f"{release.isoformat()}，依据 {NBS_SCHEDULE}"
+                series = labels[row[1]]
+                windows[series] = (expected[series], f"{release.isoformat()}，依据 {NBS_SCHEDULE}")
     return windows
 
 
@@ -416,7 +418,7 @@ def collect_macro(request, *, client, clock, data_dir, commit=None):
         failures = []
         rows, failed, eligible = archive(client, url, relevant, clock, cached, approved, deliver, failures, data_dir,
                                          url == NBS and not request.get("refresh_range"))
-        waiting = scheduled_releases(client, instant(request["as_of"]), eligible, rows) if url == NBS else {}
+        waiting = scheduled_releases(client, instant(request["as_of"]), eligible, rows, relevant) if url == NBS else {}
         observations.extend(rows)
         for key in relevant:
             history = [r for r in rows if r["series"] == key]
@@ -424,20 +426,18 @@ def collect_macro(request, *, client, clock, data_dir, commit=None):
             if latest and (disclosed := latest["disclosed_at"]):
                 release = release_time(disclosed)
                 if release > instant(request["as_of"]):
-                    waiting[key] = release.isoformat()
+                    waiting[key] = (latest["period_date"], release.isoformat())
             if url == NBS:
                 window = approved[key]
                 expected = list(statistical_months(*window))
                 completed = [r["period_date"] for r in history]
                 previous = request.get("covered_periods", {}).get(key, [])
-                pending = []
-                if key in waiting:
-                    day = instant(request["as_of"]).date()
-                    pending = [period_end(day.year, day.month) if key == PMI else str(day.replace(day=1) - timedelta(days=1))]
+                pending = [waiting[key][0]] if key in waiting else []
                 receipts.append(source_receipt(url, key, window, expected, previous, completed,
                                                [f for f in failures if key in f["series"]], pending))
-        for key, window in waiting.items():
-            failed.discard(key)
+        for key, (_, window) in waiting.items():
+            if not any(key in f["series"] for f in failures):
+                failed.discard(key)
             gaps.append(dict(series=key, reason="not_yet_published", expected_release_window=window))
         gaps.extend(dict(series=key, reason="fetch_failed",
                          required_evidence=f"复核公开月报目录及对应原文 {url}") for key in sorted(failed))

@@ -12,7 +12,12 @@ HOST = "www.swsresearch.com"
 
 
 @contextmanager
-def offline_publisher(monkeypatch, certificate="valid", fault=None, hosts=(HOST,)):
+def offline_publisher(monkeypatch, tmp_path, certificate="valid", fault=None, hosts=(HOST,)):
+    config = tmp_path / ".env"
+    config.touch()
+    monkeypatch.setenv("ROLL_ENV_FILE", str(config))
+    monkeypatch.setenv("ROLL_SHENWAN_CA_FILE", "")
+    monkeypatch.delenv("ROLL_SHENWAN_CA_FILE")
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(CERTS / f"{certificate}.pem", CERTS / "server-key.pem")
     paths = []

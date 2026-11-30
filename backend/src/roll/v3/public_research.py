@@ -51,7 +51,7 @@ class PublicResearchProvider:
             if response.status_code in {401, 403, 429}:
                 denied.add(source_scope(response.request.url))
 
-        mounts = shenwan_mounts() if self.transport is None else None
+        mounts = shenwan_mounts(self.transport)
         with httpx.Client(transport=self.transport, mounts=mounts, timeout=20, headers={"User-Agent": BROWSER}, follow_redirects=False,
                           event_hooks={"request": [authorize], "response": [after_response]}) as client:
             for collect in collectors:

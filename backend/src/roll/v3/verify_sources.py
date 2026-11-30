@@ -13,6 +13,7 @@ import httpx
 from roll.market.calendar import lookback_sessions
 from roll.v3.industry_sources import ShenwanCAError, shenwan_mounts
 from roll.v3.market_sources import ACTION_PATH, FUYAO, fuyao_data
+from roll.v3.public_macro import NBS_SCHEDULE
 from roll.v3.public_research import PublicResearchProvider, research_service
 from roll.v3.research_materials import freeze_disclosure
 from roll.v3.research_horizons import CN10Y, PE, calculate_long
@@ -73,8 +74,11 @@ class RecordingTransport(httpx.BaseTransport):
                 fields.update(parse_qsl(request.content.decode()))
         event = dict(method=request.method, locator=f"{request.url.scheme}://{request.url.host}{request.url.path}",
                      inputs={k: v for k, v in fields.items() if k in SAFE_PARAMS}, status_code=None)
-        if scope in self.stopped:
-            event.update(error="source_stopped", stopped_after=self.stopped[scope])
+        stopped = self.stopped.get(scope)
+        schedule_after_timeout = (stopped and stopped.get("timeout") and event["locator"] == NBS_SCHEDULE
+                                  and stopped["locator"] != NBS_SCHEDULE)
+        if stopped and not schedule_after_timeout:
+            event.update(error="source_stopped", stopped_after=stopped)
             self.skipped.append(event)
             raise httpx.RequestError("本次验收已停止访问受限来源", request=request)
         self.events.append(event)
@@ -103,7 +107,8 @@ class RecordingTransport(httpx.BaseTransport):
             return response
         except (httpx.HTTPError, ShenwanCAError) as error:
             event.setdefault("error", type(error).__name__)
-            self.stopped[scope] = dict(locator=event["locator"], status_code=event["status_code"], error=event["error"])
+            self.stopped[scope] = dict(locator=event["locator"], status_code=event["status_code"], error=event["error"],
+                                       timeout=isinstance(error, httpx.TimeoutException))
             raise
 
 
@@ -138,7 +143,7 @@ class Acquisition:
         return self.acquire(request, None)
 
     def acquire(self, request, commit):
-        batch = dict(observations=[], native_observations=[], materials=[], gaps=[])
+        batch = dict(observations=[], native_observations=[], materials=[], gaps=[], source_receipts=[])
         deps = {d["series"]: d for d in request["dependencies"]}
         for group, keys in GROUPS.items():
             chosen = set(keys) & self.selected
@@ -162,7 +167,10 @@ class Acquisition:
                 if window is None:
                     continue
                 start, end = self.start or window["start"], self.end or window["end"]
-                if not self.start and self.end and not dep.get("history_start"):
+                if key == "industry_membership" and not self.start:
+                    sessions = lookback_sessions(end, dep["window"])
+                    start = sessions[0] if sessions else end
+                elif not self.start and self.end and not dep.get("history_start"):
                     span = date.fromisoformat(window["end"]) - date.fromisoformat(window["start"])
                     start = str(date.fromisoformat(end) - span)
                 windows.append({**window, "start": start, "end": end})

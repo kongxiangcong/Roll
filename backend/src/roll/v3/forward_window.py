@@ -182,7 +182,9 @@ def audit(data_dir, *, book_id="real", start=None, end=None, strategy_version=No
         report["next_action"] = _next_action(report, clock)
         if report["next_action"] == "review register":
             try:
-                AccountLedger(data_dir, db=db).require_role(book_id, simulated=False)
+                ledger = AccountLedger(data_dir, db=db)
+                ledger.require_role(book_id, simulated=False)
+                ledger.snapshot(book_id, as_of=clock)
             except ValueError as exc:
                 report["next_action"] = "confirm_real_account_baseline"
                 report["blocking_issues"].append(_issue(clock.date().isoformat(), str(exc)))
