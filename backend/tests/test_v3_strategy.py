@@ -193,3 +193,27 @@ def test_freeze_instantiates_the_symbol_before_fingerprinting(tmp_path):
     assert bank["strategy"]["version"] != copper["strategy"]["version"]
     assert bank["protocol"]["version"] != copper["protocol"]["version"]
     assert command(tmp_path, "show", bank["strategy"]["version"]) == bank
+
+
+def test_forward_audit_shows_frozen_scope_and_outstanding_experiment(tmp_path, monkeypatch):
+    from roll.v3 import forward_window
+    from roll.v3.cli import run
+    from roll.v3.storage import instant
+
+    cutoff = "2026-11-26T16:00:00+08:00"
+    monkeypatch.setattr(forward_window, "instant", lambda value=None: instant(value or cutoff))
+    frozen = command(tmp_path, "freeze", "--symbol", "600036.SH", "--at", cutoff)
+    version = frozen["strategy"]["version"]
+    args = ("forward-window", "audit", "--strategy-version", version)
+    report = run(args, data_dir=tmp_path)
+    check = report["strategy_review"]
+    assert check["version"] == version
+    assert check["symbols"] == ["600036.SH"]
+    assert check["frozen_at"] == frozen["frozen_at"]
+    assert check["independent_run"] is None
+    assert check["status"] == "pending"
+    assert len(check["blocking_reasons"]) == 2
+    assert "独立历史验收" in " ".join(check["blocking_reasons"])
+    assert "签收" in " ".join(check["blocking_reasons"])
+    assert run(args, data_dir=tmp_path) == report
+    assert command(tmp_path, "show", version, "--as-of", cutoff) == frozen

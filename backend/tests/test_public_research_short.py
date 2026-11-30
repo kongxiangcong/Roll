@@ -190,6 +190,9 @@ def test_margin_uses_same_bank_pool_and_preceding_sessions_then_replays_as_of(tm
     assert first["precomputed_metrics"]["breadth"]["effective_count"] == 5
     financing = first["precomputed_metrics"]["financing"]
     assert financing["period_date"] == prior and financing["buy_share"] == .2
+    assert financing["members"] == [member + ".SH" for member in members]
+    assert financing["pool_version"] == first["precomputed_metrics"]["breadth"]["pool_version"]
+    assert financing["turnover"] == 500
     assert financing["covered_sessions"] == 24
     assert latest.replace("-", "") not in requested
     now[0] = "2026-11-23T17:00:00+08:00"
