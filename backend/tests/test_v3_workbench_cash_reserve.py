@@ -140,6 +140,17 @@ def test_budget_recheck_replaces_local_sell_reservation_and_keeps_broker_order(t
         assert (revised["action"], revised["quantity"]) == ("SELL", 300 - ordered)
 
 
+def test_overview_drawer_without_receivables(tmp_path, clock):
+    admit(tmp_path)
+    with workbench_browser(create_app(tmp_path)) as (page, _):
+        page.goto("http://roll.test/#overview")
+        page.get_by_role("button", name="明细", exact=True).click()
+        drawer = page.locator("#drawer-body")
+        expect(drawer).to_contain_text("持仓批次")
+        expect(drawer).not_to_contain_text("在途分红与送股")
+        expect(drawer).not_to_contain_text("null", timeout=1000)
+
+
 def test_personal_budget_can_be_reviewed_after_reopening(tmp_path, clock):
     admit(tmp_path)
     with workbench_browser(create_app(tmp_path)) as (page, api):

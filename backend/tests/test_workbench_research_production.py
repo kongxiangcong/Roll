@@ -44,7 +44,7 @@ def test_only_explicit_publication_changes_the_official_dossier(tmp_path, clock)
         assert production(client, snapshot) == before
         assert executor.calls == 1
 
-        page.goto("http://roll.test/#market/watchlist/" + SYMBOL)
+        page.goto(f"http://roll.test/#lab/{SYMBOL}/research")
         card = page.get_by_role("region", name="个股研究结果")
         draft = card.get_by_role("button", name="据此起草/更新交易档案约束")
         draft.click(timeout=3500)
@@ -78,6 +78,17 @@ def test_only_explicit_publication_changes_the_official_dossier(tmp_path, clock)
         page.get_by_label("确认人", exact=True).fill("值班研究员")
         page.get_by_role("button", name="确认发布", exact=True).click()
         expect(card).to_contain_text("已发布")
+        thesis = page.get_by_role("region", name="当前生效逻辑")
+        expect(thesis).to_contain_text("user-reviewed-v2")
+        expect(thesis).to_contain_text("基本面 · 未通过")
+        expect(thesis).to_contain_text("逻辑 · 已证伪")
+        expect(thesis).to_contain_text("策略白名单")
+        expect(thesis).to_contain_text("证伪触发条件")
+        expect(card).to_contain_text("档案发布回执")
+        recheck = card.get_by_role("link", name="前往交易页重核")
+        expect(recheck).to_have_attribute("href", "#decision/" + SYMBOL)
+        recheck.click()
+        expect(page).to_have_url("http://roll.test/#decision/" + SYMBOL)
         after = production(client, snapshot)
         assert after["dossier"]["version"] == "user-reviewed-v2"
         assert after["dossier"]["thesis_status"] == "broken"

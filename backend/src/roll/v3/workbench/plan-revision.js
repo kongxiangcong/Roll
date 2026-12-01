@@ -91,6 +91,7 @@ export function revisionCard(diff, api, followups = []) {
       el("tbody", {},
         row("档案版本", s => s.dossier_version), row("来源结果", s => s.source_result_id || "来源缺失"),
         row("预算版本", s => s.budget_id),
+        row("数据快照", s => s.snapshot_id), row("账户快照", s => s.account_snapshot_id),
         ...((current.subjective_plan || previous?.subjective_plan) ? [
           row("确认预案版本", s => s.subjective_plan?.version), row("预案确认人", s => s.subjective_plan?.confirmed_by),
           row("预案来源研究", s => s.subjective_plan?.source_result_id), row("预案生效", s => s.subjective_plan?.effective_at),

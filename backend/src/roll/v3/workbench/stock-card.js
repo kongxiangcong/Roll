@@ -69,7 +69,7 @@ function hypothesisLedger(view, confirm) {
         " · " + r.confirmed_at), el("small", {}, "来源版本 " + r.result_id))))));
 }
 
-export function stockCard(api, symbol, followupId, book = "real") {
+export function stockCard(api, symbol, followupId, book = "real", onPublished) {
   const target = { target_type: "stock", target_id: symbol, purpose: "LIVE_RUN" };
   const route = location.hash;
   const body = el("div", { class: "stock-body" });
@@ -84,7 +84,7 @@ export function stockCard(api, symbol, followupId, book = "real") {
   const history = researchHistory(api, result => el("div", {}, stockResult(result),
     el("h3", {}, "当版假设"), el("ul", {}, result.payload.hypotheses.map(h => hypothesisRow(h, false, result.payload.findings)))),
     id => { root.toggleAttribute("data-replay", Boolean(id)); draft.close(); });
-  const draft = sourceDraft(api, symbol, () => history.selected || root.dataset.resultId, book);
+  const draft = sourceDraft(api, symbol, () => history.selected || root.dataset.resultId, book, onPublished);
   draft.root.hidden = true;
   root.insertBefore(draft.root, questions.root);
   root.insertBefore(history.root, questions.root);
