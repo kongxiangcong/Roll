@@ -29,9 +29,9 @@ def test_edit_dossier_constraints_and_evidence(tmp_path, clock):
         assert json.loads(raw.input_value()) == [
             {"id": "margin", "feature": "margin", "threshold": 7, "audit": "legacy"}]
 
-        card.get_by_role("button", name="添加证据", exact=True).click()
-        card.get_by_label("证据标识", exact=True).last.fill("quarterly")
-        card.get_by_label("证据标题", exact=True).last.fill("季度报告")
+        card.get_by_role("button", name="添加材料", exact=True).click()
+        card.get_by_label("材料标识", exact=True).last.fill("quarterly")
+        card.get_by_label("材料标题", exact=True).last.fill("季度报告")
         card.get_by_label("基本面门禁引用", exact=True).select_option(["quarterly"])
         card.get_by_label("基本面门禁理由", exact=True).fill("核对分部毛利")
         basis = json.loads(card.get_by_label("约束依据", exact=True).input_value())

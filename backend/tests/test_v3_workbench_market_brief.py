@@ -88,7 +88,7 @@ def test_market_and_overview_share_delivered_readings_changes_and_basis_gaps(tmp
         expect(columns.nth(1)).to_contain_text("口径断点")
         expect(columns.nth(1)).to_contain_text("同口径的可比 M1")
         expect(page.locator(".brief-comparison")).to_contain_text("2024-12-01")
-        page.get_by_role("link", name="概览", exact=True).click()
+        page.get_by_role("link", name="首页", exact=True).click()
         expect(page.get_by_text("盘后待办", exact=True)).to_be_visible()
         expect(columns).to_have_count(3)
         assert columns.evaluate_all("(nodes) => nodes.map(n => n.dataset.resultId)") == ids

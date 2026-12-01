@@ -30,12 +30,10 @@ export function renderEtfReplay({ api, themeState, refresh, selectTradeDate }, r
     el("option", { value: RECONSTRUCTED_MODE }, "按披露时点重建"),
   );
   mode.value = report?.use_mode || themeState.useMode || LIVE_MODE;
-  const reportId = el("input", {
-    id: "etf-report-reference", type: "text", value: themeState.reportId || "", required: true,
-    autocomplete: "off", spellcheck: "false", class: "num",
-  });
+  const reports = el("select", { "aria-label": "已保存报表" },
+    el("option", { value: "" }, "选择报表"));
   const status = el("div", { role: "status", class: "card-sub" }, error);
-  const node = el("section", { class: "card stack etf-replay", "aria-label": "ETF 历史时点和报表快照" });
+  const node = el("details", { class: "card etf-replay", open: Boolean(error || themeState.reportId) }, el("summary", {}, "保存与回看"));
 
   function applyCutoff(event) {
     event.preventDefault();
@@ -68,7 +66,20 @@ export function renderEtfReplay({ api, themeState, refresh, selectTradeDate }, r
   }
 
   const apply = el("button", { type: "submit", class: "btn btn-sm" }, "查看时点");
-  const load = el("button", { type: "submit", class: "btn btn-sm" }, "打开快照");
+  node.addEventListener("toggle", async () => {
+    if (!node.open) return;
+    try {
+      const saved = await api("/api/market/etf/reports");
+      reports.replaceChildren(el("option", { value: "" }, "选择报表"),
+        ...saved.map(item => el("option", { value: item.report_id }, [
+          item.trade_date, item.basket_version, item.as_of && displayTime(item.as_of),
+        ].filter(Boolean).join(" · "))));
+      reports.value = themeState.reportId || "";
+    } catch (err) { status.textContent = err.message; }
+  });
+  reports.addEventListener("change", () => {
+    if (reports.value) openReport(() => readFrozenEtfReport(api, reports.value), reports);
+  });
   const freeze = el("button", {
     type: "button", class: "btn btn-sm",
     onclick: () => openReport(() => api("/api/market/etf/reports", {
@@ -80,7 +91,7 @@ export function renderEtfReplay({ api, themeState, refresh, selectTradeDate }, r
         disclosure_cutoff: report.disclosures?.cutoff,
       },
     }), freeze),
-  }, "冻结当前报表");
+  }, "保存当前报表");
   node.append(
     el("form", { class: "etf-replay-form", onsubmit: applyCutoff },
       el("label", { for: "etf-cutoff" }, "ETF 截止时刻（上海时间）"), clock,
@@ -88,13 +99,9 @@ export function renderEtfReplay({ api, themeState, refresh, selectTradeDate }, r
       themeState.asOf || themeState.useMode === RECONSTRUCTED_MODE || themeState.reportId
         ? el("button", { type: "button", class: "btn btn-sm", onclick: resetCutoff }, "恢复当前时点") : null,
     ),
-    el("form", { class: "etf-replay-form", onsubmit: event => {
-      event.preventDefault();
-      openReport(() => readFrozenEtfReport(api, reportId.value.trim()), load);
-    } }, el("label", { for: "etf-report-reference" }, "报表引用"), reportId, load,
-    report && !report.report_id ? freeze : null),
+    el("div", { class: "etf-replay-form" }, reports, report && !report.report_id ? freeze : null),
     report ? el("p", { class: "card-sub" }, [
-      report.report_id ? "已冻结" : null,
+      report.report_id ? "已保存" : null,
       report.use_mode === RECONSTRUCTED_MODE ? "披露时点重建" : "按实际取得",
       `截止 ${displayTime(report.as_of)}`,
       report.availability_assumption,

@@ -27,12 +27,12 @@ export function researchAction(api, target, initialLabel, refresh, onError) {
 function answerCard(result) {
   return el("article", { class: "card", "data-answer-id": result.result_id },
     el("h4", {}, result.public_input.question), el("strong", {}, result.payload.headline),
-    el("small", {}, "依据所属期 " + (result.basis_date || "待补证据")),
+    el("small", {}, "依据所属期 " + (result.basis_date || "资料待补")),
     result.payload.findings.map(f => el("p", {}, f.statement, el("small", {}, f.evidence_refs.map(id => {
       const citation = result.citations[id];
       return citation ? [citation.title, citation.source, citation.locator, citation.date].filter(Boolean).join(" · ") : id;
     }).join("；")))),
-    result.gaps.length ? el("details", {}, el("summary", {}, "待补证据"), result.gaps.map(g => el("p", {}, g.required_evidence))) : null);
+    result.gaps.length ? el("details", {}, el("summary", {}, "资料待补"), result.gaps.map(g => el("p", {}, g.required_evidence))) : null);
 }
 
 export function followupPanel(api, refresh, onError) {

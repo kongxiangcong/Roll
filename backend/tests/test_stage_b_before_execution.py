@@ -39,10 +39,10 @@ def test_return_to_original_announcement_publish_verify_and_recheck(tmp_path, cl
         def dossier():
             return api.get("/api/research/" + SYMBOL + "/dossiers").json()
         page.goto("http://roll.test/#decision/" + SYMBOL)
-        button("冻结登记").click()
+        button("盘后登记").click()
         page.get_by_role("button", name="预览整本账登记").click()
-        page.get_by_role("button", name="确认整本账冻结登记").click()
-        expect(page.locator("#toast")).to_contain_text("已冻结并登记")
+        page.get_by_role("button", name="确认整本账登记").click()
+        expect(page.locator("#toast")).to_contain_text("已登记盘后计划")
         review, = api.get("/api/reviews").json()
         rid = review["registration_id"]
         original = review["plans"][0]["real_plan"]
@@ -94,7 +94,7 @@ def test_return_to_original_announcement_publish_verify_and_recheck(tmp_path, cl
         def publish_source(row, version, gate):
             row.get_by_label("版本", exact=True).fill(version)
             row.get_by_label("基本面门禁", exact=True).select_option(gate)
-            evidence = json.loads(row.get_by_label("引用证据", exact=True).input_value())
+            evidence = json.loads(row.get_by_label("引用材料", exact=True).input_value())
             notice = next(e for e in evidence if e.get("document_id") == "JC-2026-11")
             basis = json.loads(row.get_by_label("约束依据", exact=True).input_value())
             basis["fundamental_gate"] = {"evidence_refs": [notice["id"]]}
@@ -160,10 +160,10 @@ def test_announcement_hard_condition_blocks_an_otherwise_confirmable_addition(tm
         known_at=clock[0], lot=PositionLot("held", SYMBOL, 100, known_sellable=100))
     with workbench_browser(create_app(tmp_path)) as (page, api):
         page.goto("http://roll.test/#decision/" + SYMBOL)
-        page.get_by_role("button", name="冻结登记").click()
+        page.get_by_role("button", name="盘后登记").click()
         page.get_by_role("button", name="预览整本账登记").click()
-        page.get_by_role("button", name="确认整本账冻结登记").click()
-        expect(page.locator("#toast")).to_contain_text("已冻结并登记")
+        page.get_by_role("button", name="确认整本账登记").click()
+        expect(page.locator("#toast")).to_contain_text("已登记盘后计划")
         review, = api.get("/api/reviews").json()
         plan = review["plans"][0]["real_plan"]
         assert (plan["action"], plan["current_quantity"], plan["quantity"]) == ("BUY", 100, 100)
@@ -200,17 +200,17 @@ def test_forward_registration_shows_account_wide_scope_and_freezes_selected_vers
         for symbol in (bank, copper):
             page.goto("about:blank")
             page.goto(earliest + symbol)
-            page.get_by_role("button", name="冻结登记", exact=True).click()
+            page.get_by_role("button", name="盘后登记", exact=True).click()
             expect(page.get_by_label(copper + " 影子策略版本")).to_be_visible()
             expect(page.get_by_label(bank + " 影子策略版本")).to_be_visible()
         page.get_by_label(copper + " 影子策略版本").select_option(copper_version)
         page.get_by_label(bank + " 影子策略版本").select_option(bank_version)
         page.get_by_role("button", name="预览整本账登记").click()
-        page.get_by_role("button", name="确认整本账冻结登记").click()
-        expect(page.locator("#toast")).to_contain_text("已冻结并登记")
+        page.get_by_role("button", name="确认整本账登记").click()
+        expect(page.locator("#toast")).to_contain_text("已登记盘后计划")
         record, = api.get("/api/reviews").json()
         assert set(record["strategy_versions"]) == {copper_version, bank_version}
         assert {plan["symbol"] for plan in record["plans"]} == {copper, bank}
-        page.get_by_role("button", name="冻结登记", exact=True).click()
+        page.get_by_role("button", name="盘后登记", exact=True).click()
         expect(page.get_by_text("已登记 " + clock[0][:10], exact=False)).to_be_visible()
         assert len(api.get("/api/reviews").json()) == 1

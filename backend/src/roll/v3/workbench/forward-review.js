@@ -9,7 +9,7 @@ const actions = {
   "review outcome": "核对券商实际结果",
   "forward-window signoff": "窗口可以签收",
   "strategy forward-result": "策略可以进行前向复核",
-  sync_market_data: "补齐所需行情证据",
+  sync_market_data: "补齐所需行情",
   verify_exchange_calendar: "核实交易所日历",
   confirm_real_account_baseline: "确认真实账户基线",
   check_shadow_inputs: "核对影子账户输入",
@@ -20,7 +20,7 @@ const issueLabels = {
   ACTUAL_OUTCOME_PENDING: "实际结果尚未到期",
   SHADOW_OPENING_MISSING: "开盘结果待结算",
   SHADOW_OPENING_PENDING: "等待目标日开盘",
-  MISSING_OPENING: "缺开盘证据",
+  MISSING_OPENING: "缺开盘行情",
   MISSING_REFERENCE_CLOSE: "缺参考昨收",
   SHADOW_CLOSING_MISSING: "收盘结果待结算",
   SHADOW_CLOSING_PENDING: "等待目标日收盘",
@@ -79,8 +79,8 @@ export function forwardPanel({ api, bookId, symbol, notify, refresh }) {
         const { strategy_review: review } = await api("/api/forward-window", { params: { ...params, strategy_version: version } });
         if (strategy.value !== version) return;
         strategyAudit.replaceChildren(
-          el("p", {}, `${review.symbols.join("、")} · 冻结于 ${review.frozen_at} · 独立历史验收 ${review.independent_run?.verdict || "待完成"}`),
-          el("p", {}, review.status === "ready" ? "策略前向证据已齐" : "策略前向证据待补"),
+          el("p", {}, `${review.symbols.join("、")} · 登记于 ${review.frozen_at} · 独立历史验收 ${review.independent_run?.verdict || "待完成"}`),
+          el("p", {}, review.status === "ready" ? "前向观察已完成" : "前向观察待补"),
           el("ul", {}, review.blocking_reasons.map(reason => el("li", {}, reason))),
           review.status === "ready" && review.signoff_id
             ? el("code", {}, `roll strategy forward-result ${version} ${review.signoff_id} <pass|fail|insufficient>`) : null);
@@ -159,10 +159,10 @@ export function forwardPanel({ api, bookId, symbol, notify, refresh }) {
             freeze.disabled = true;
             try {
               await api("/api/reviews", { method: "POST", body: payload });
-              notify("已冻结并登记盘后计划");
+              notify("已登记盘后计划");
               await refresh();
             } catch (err) { notify(err.message, true); freeze.disabled = false; }
-          } }, "确认整本账冻结登记");
+          } }, "确认整本账登记");
           message.replaceChildren(el("p", {}, `目标交易日 ${view.session} · ${mode.selectedOptions[0].text} · 影子${payload.price_only ? "冻结量价" : "完整规则"}`),
             planList(view.plans, plan => selected[symbols.indexOf(plan.symbol)]), freeze);
         } catch (err) { message.textContent = err.message; }
@@ -184,7 +184,7 @@ export function openingEvidenceForm(api, review, symbol) {
     el("option", { value: "trading" }, "正常交易"), el("option", { value: "suspended" }, "停牌"));
   const fields = { open: "原始开盘价", pre_close: "参考昨收", prior_close: "上一交易日原始收盘价",
     source: "来源", source_ref: "原始报文定位", received_at: "实际接收时间",
-    available_at: "可见时间", available_evidence: "披露和接收的时间证据", price_limit_rate: "涨跌幅限制比例" };
+    available_at: "可见时间", available_evidence: "披露和接收时间说明", price_limit_rate: "涨跌幅限制比例" };
   const optional = ["open", "pre_close", "prior_close", "price_limit_rate"];
   const riskWarning = el("input", { type: "checkbox" });
   const form = el("form", { class: "stack", onsubmit: async event => {
@@ -197,17 +197,17 @@ export function openingEvidenceForm(api, review, symbol) {
       const { observation, appended, opening_already_settled } = await api(`/api/reviews/${review.registration_id}/opening-evidence`,
         { method: "POST", body: { symbol, ...inputs } });
       result.textContent = `${appended ? "已入库" : "已存在"} · ${observation.symbol} ${observation.trade_date} · ${observation.payload.trading_status} · 开盘 ${observation.payload.open ?? "—"} · 参考昨收 ${observation.payload.pre_close ?? "—"} · ${observation.source} · 接收 ${observation.received_at} · 可见 ${observation.available_at}` +
-        (opening_already_settled ? "。已有开盘结算，本次仅补存原始证据。" : "");
+        (opening_already_settled ? "。已有开盘结算，本次仅补存原始行情。" : "");
     } catch (err) { result.textContent = err.message; }
     finally { submit.disabled = false; }
   } });
-  const submit = el("button", { type: "submit", class: "btn btn-sm" }, "保存开盘证据");
+  const submit = el("button", { type: "submit", class: "btn btn-sm" }, "保存开盘行情");
   form.append(el("p", {}, `${symbol} · 目标交易日 ${review.session}。时间填写带时区的原始时间，例如 ${review.session}T09:30:00+08:00。`),
     el("label", {}, "交易状态 ", status),
     ...Object.entries(fields).map(([name, title]) => el("label", {}, `${title} `,
       el("input", { name, required: !optional.includes(name) }))),
     el("label", {}, riskWarning, "有风险警示"), submit, result);
-  return el("details", { class: "card stack" }, el("summary", {}, "导入真实开盘证据"), form);
+  return el("details", { class: "card stack" }, el("summary", {}, "导入真实开盘行情"), form);
 }
 
 export function actualOutcomeForm(api, registrationId, symbol, notify, refresh) {

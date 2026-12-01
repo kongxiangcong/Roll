@@ -54,7 +54,7 @@ def test_discover_research_preview_upgrade(workbench, tmp_path):
         effective_start="2026-11-26", effective_end="2026-12-01"))])
     page.goto("http://roll.test/#market/industry")
     page.get_by_role("button", name="加入观察池并了解这只股票").click()
-    page.get_by_role("button", name="了解这只股票", exact=True).click()
+    page.get_by_role("button", name="新建档案任务", exact=True).click()
     pw.expect(page.locator(".task-q").first).to_contain_text("初步了解")
     page.get_by_placeholder("研究问题（初研可留空）").fill("深研行业相对表现")
     page.get_by_role("button", name="发起深研", exact=True).click()
@@ -99,7 +99,7 @@ def test_compare_wait_confirm_and_record_partial_fill(workbench, tmp_path):
     page.goto("http://roll.test/#decision/" + SYMBOL)
     page.get_by_label("比较标的").fill(SYMBOL + " 600150.SH")
     page.get_by_role("button", name="独立试算").click()
-    for heading in ["账户与仓位", "风险代价", "证据与验证", "预案条款"]:
+    for heading in ["账户与仓位", "风险代价", "研究状态", "预案条款"]:
         pw.expect(page.get_by_text(heading + " ·", exact=False).first).to_be_visible()
     pw.expect(page.get_by_role("button", name="确认 600150.SH")).to_be_disabled()
     page.get_by_role("button", name="今日都不动").click()
@@ -132,7 +132,7 @@ def test_risk_exit_remains_first_after_removal(workbench, tmp_path, clock):
     api.delete("/api/watchlist/" + SYMBOL)
     clock[0] = "2026-11-30T09:45:00+08:00"
     page.goto("http://roll.test/")
-    pw.expect(page.locator("#app > section").first).to_contain_text("待执行风险退出 100 股")
+    pw.expect(page.locator(".home-todos")).to_contain_text("待执行风险退出 · 100 股")
     page.on("dialog", lambda dialog: dialog.accept())
     page.get_by_role("button", name="单独撤销退出目标").click()
     pw.expect(page.get_by_text("暂无待执行风险退出")).to_be_visible()
@@ -218,3 +218,23 @@ def test_author_reopens_confirms_and_links_subjective_terms(workbench, tmp_path,
         page.get_by_role("button", name="确认 " + SYMBOL).click()
     plan, = response.value.json()["confirmed"]
     assert plan["quantity"] == 300 and Decimal(plan["limit_price"]) == 10
+
+
+def test_confirm_then_release_restores_home_allocation(workbench, tmp_path):
+    from decimal import Decimal
+    from datetime import datetime
+    page, api = workbench
+    admit(tmp_path)
+    page.clock.set_fixed_time(datetime.fromisoformat(DECISION))
+    def available():
+        return Decimal(api.get("/api/overview").json()["account_summary"]["cash_available_to_allocate"])
+    initial = available()
+    page.goto("http://roll.test/#decision/" + SYMBOL)
+    page.get_by_role("button", name="独立试算").click()
+    page.get_by_role("button", name="确认 " + SYMBOL).click()
+    undo = page.get_by_role("button", name="撤销计划", exact=True)
+    pw.expect(undo).to_be_visible()
+    assert available() < initial
+    undo.click()
+    pw.expect(undo).to_have_count(0)
+    assert available() == initial

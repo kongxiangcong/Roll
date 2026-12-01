@@ -45,7 +45,7 @@ function details(label, ...content) {
 }
 
 function gapList(result) {
-  return details(result.status === "insufficient_evidence" ? "待补证据" : "缺项部分结论",
+  return details(result.status === "insufficient_evidence" ? "资料待补" : "缺项部分结论",
     el("ul", {}, result.gaps.map(gap => el("li", {}, el("strong", {}, gap.question + " · " + (reasons[gap.reason] || gap.reason)),
       el("p", {}, gap.required_evidence)))));
 }
@@ -72,7 +72,7 @@ function columnView(scenario, layer, today, historical = false) {
   }
   const reused = ["reused", "fetch_failed"].includes(check?.decision_reason);
   const basis = result.basis_date || "核心依据缺失";
-  const status = historical ? "历史版本" : insufficient ? "证据不足" : reused || attempt || terminal[check?.attempt_status] ? `沿用${basis}结论` :
+  const status = historical ? "历史版本" : insufficient ? "资料不足" : reused || attempt || terminal[check?.attempt_status] ? `沿用${basis}结论` :
     result.delivered_at.slice(0, 10) === today ? "今日更新" : `${result.delivered_at.slice(0, 10)} 更新`;
   card.append(el("strong", {}, result.payload.headline), el("p", {}, `${status} · 依据所属期 ${basis}`));
   if (!insufficient) {

@@ -459,8 +459,9 @@ export function renderEtfBasketReports(report, context, status, versions) {
         ? " · 披露时点重建，只有披露日的原件自上海时间次日零点可见" : null),
   ) : null;
   draw();
-  return el("div", { class: "stack" }, summary, selector, renderEtfReplay(context, report),
-    report.report_id ? null : renderEtfSync(report, context, status), display, renderDisclosureEvents(report.disclosures));
+  return el("div", { class: "stack" }, summary, display, selector,
+    report.report_id ? null : renderEtfSync(report, context, status), renderDisclosureEvents(report.disclosures),
+    renderEtfReplay(context, report));
 }
 
 export async function renderMarketEtf(context) {

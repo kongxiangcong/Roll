@@ -30,7 +30,7 @@ function thresholdValue(value) {
 }
 
 export function dossierFields(controls, onChange = () => {}) {
-  const titles = { strategies: "策略白名单", triggers: "证伪触发条件", basis: "约束依据", evidence: "引用证据" };
+  const titles = { strategies: "策略白名单", triggers: "证伪触发条件", basis: "约束依据", evidence: "引用材料" };
   const values = {};
   const sections = {};
   const advanced = el("details", { open: true }, el("summary", {}, "高级 JSON 编辑"));
@@ -60,7 +60,7 @@ export function dossierFields(controls, onChange = () => {}) {
   }
 
   function evidenceFields(item) {
-    const labels = { id: "证据标识", title: "证据标题", source: "证据来源", locator: "材料定位",
+    const labels = { id: "材料标识", title: "材料标题", source: "材料来源", locator: "材料定位",
       url: "原文链接", document_id: "文档标识", disclosed_at: "披露时间", received_at: "取得时间" };
     return Object.entries(labels).map(([key, name]) => input(name, item[key], value => {
       if (value) item[key] = value;
@@ -90,7 +90,7 @@ export function dossierFields(controls, onChange = () => {}) {
   }
 
   function listFields(key) {
-    const names = { strategies: "策略", triggers: "触发条件", evidence: "证据" };
+    const names = { strategies: "策略", triggers: "触发条件", evidence: "材料" };
     const rows = values[key].map((item, i) => {
       let fields;
       if (key === "strategies") fields = [input("策略标识", item, value => {

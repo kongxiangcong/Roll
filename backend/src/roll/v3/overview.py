@@ -268,6 +268,7 @@ def _account_summary(account_snap, book_id, cutoff, watch_map, symbol_metrics):
             "unrealized_pnl": round(unrealized_pnl, 2) if unrealized_pnl is not None else None,
             "unrealized_pnl_pct": unrealized_pnl_pct,
             "risk_budget": {
+                "budget_id": budget.budget_id,
                 "cash_reserve": float(budget.cash_reserve),
                 "max_total_exposure": float(budget.max_total_exposure),
                 "max_symbol_exposure": float(budget.max_symbol_exposure),
@@ -292,10 +293,11 @@ def _watchlist_rows(data_dir, *, book_id, cutoff_iso, watch_map, ordered_symbols
     dossiers = ResearchDossiers(data_dir)
     plans = PlanLedger(data_dir)
     registry = StrategyRegistry(data_dir)
-    active_plans = plans.active(book_id)
+    active_plans = plans.active(book_id, release_cutoff=cutoff_iso)
     latest_plan_by_symbol = {}
     for item in active_plans:
-        latest_plan_by_symbol[item["symbol"]] = item
+        if item["published_at"] <= cutoff_iso:
+            latest_plan_by_symbol[item["symbol"]] = item
 
     watchlist_rows = []
     for symbol in ordered_symbols:
@@ -355,6 +357,8 @@ def _watchlist_rows(data_dir, *, book_id, cutoff_iso, watch_map, ordered_symbols
                 "quantity": plan["quantity"],
                 "session": plan["session"],
                 "summary": _plain_plan_summary(plan),
+                "confirmation_status": plan.get("confirmation_status"),
+                "current": plan["valid_until"] > cutoff_iso,
             } if plan else None,
             "strategy": {
                 "total": len(strategies),

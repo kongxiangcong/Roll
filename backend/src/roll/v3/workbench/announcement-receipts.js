@@ -4,7 +4,7 @@ import { stockResult } from "./stock-card.js";
 
 const states = { pending: "等待执行", running: "运行中", cancelling: "取消中", cancelled: "已取消",
   failed: "执行失败", interrupted: "已中断", timed_out: "执行超时", delivered: "已交付",
-  insufficient_evidence: "证据不足" };
+  insufficient_evidence: "资料不足" };
 const active = new Set(["pending", "running", "cancelling"]);
 
 export function announcementReceipts(api, symbol, book, registrationId, button, notify) {

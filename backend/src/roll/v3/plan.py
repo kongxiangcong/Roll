@@ -78,7 +78,6 @@ class PlanLedger:
     def adjust_cash_reserve(self, book_id, symbol, budget_id, cash_reserve, now, **terms):
         """Append a budget and recheck this book's candidates against their frozen quotes."""
         cutoff = instant(now)
-        symbol = symbol.strip().upper()
         with database(self.data_dir, db=self.db, write=True) as db:
             session = _decision_session(cutoff, db)
             accounts = AccountLedger(self.data_dir, db=db)
@@ -96,7 +95,12 @@ class PlanLedger:
             context = db.execute("SELECT context FROM comparison_session WHERE book_id=? AND session=?",
                                  (book_id, session)).fetchone()
             options = json.loads(context[0]) if context else {}
-            candidates = set(options.pop("symbols", ())) | snapshots.keys() | {symbol}
+            candidates = set(options.pop("symbols", ())) | snapshots.keys()
+            if symbol:
+                candidates.add(symbol.strip().upper())
+            if not candidates:
+                return {"budget_id": updated.budget_id, "decision": {"plans": [], "tradeoff": None,
+                        "snapshot_id": None, "current_executable_versions": {}}}
             groups = defaultdict(list)
             for candidate in sorted(candidates):
                 groups[snapshots.get(candidate)].append(candidate)
@@ -805,6 +809,9 @@ def generate_plans(data_dir, *, book_id="real", as_of=None, symbols=(), snapshot
             "current_executable_versions": {symbol: p["plan_id"] for symbol, p in active.items()
                                             if p["plan_id"] in remaining_ids and (p["action"] == "SELL" or
                                             p["action"] == "BUY" and p.get("confirmation_status") == "CONFIRMED")},
+            "confirmed_buys": {symbol: p["plan_id"] for symbol, p in active.items()
+                               if p["plan_id"] in remaining_ids and p["action"] == "BUY"
+                               and p.get("confirmation_status") == "CONFIRMED"},
             **({"confirmed": confirmed} if chosen else {}),
             "plans": result_plans,
         }

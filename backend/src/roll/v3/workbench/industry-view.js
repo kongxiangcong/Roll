@@ -23,13 +23,17 @@ function trendChart(points, name, benchmark) {
     { name, color: "#2563eb", samples: points.map(point => point.industry?.change_pct) },
     { name: benchmark, color: "#64748b", samples: points.map(point => point.benchmark?.change_pct) },
   ];
-  const values = lines.flatMap(line => line.samples).filter(value => value != null);
-  if (!values.length) return el("div", { class: "empty-state" }, "暂无可计算的日涨跌幅");
+  return percentChart(lines, points.length, `${name}与${benchmark}同期涨跌`, "暂无可计算的日涨跌幅");
+}
 
-  const canvas = el("canvas", { width: 840, height: 218, role: "img", "aria-label": `${name}与${benchmark}同期涨跌` });
+export function percentChart(lines, count, title, emptyText) {
+  const values = lines.flatMap(line => line.samples).filter(value => value != null);
+  if (!values.length) return el("div", { class: "empty-state" }, emptyText);
+
+  const canvas = el("canvas", { width: 840, height: 218, role: "img", "aria-label": title });
   const ctx = canvas.getContext("2d");
   const scale = Math.max(0.01, ...values.map(value => Math.abs(Number(value))));
-  const x = index => points.length > 1 ? 14 + 812 * index / (points.length - 1) : 420;
+  const x = index => count > 1 ? 14 + 812 * index / (count - 1) : 420;
   const y = value => 109 - 92 * Number(value) / scale;
   for (const value of [scale, 0, -scale]) {
     ctx.strokeStyle = value === 0 ? "#cbd5e1" : "#e4e8ef";
@@ -164,7 +168,8 @@ export async function renderIndustryView({ tradeDate, themeState, api }) {
     const [heading, ...sections] = detailFor(selected, report, selected.trend.slice(-Number(range.value)));
     detail.replaceChildren(el("div", { class: "market-list-controls market-industry-detail-head" }, heading, range), ...sections,
       el("div", { class: "stack" }, el("strong", {}, "行业内标的"),
-        ...(selected.members || []).map(symbol => el("div", { class: "actions" }, symbol,
+        ...(selected.members || []).map(symbol => el("div", { class: "actions" },
+          el("a", { href: "#lab/" + encodeURIComponent(symbol) }, symbol + " · 个股研究"),
           el("button", { class: "btn btn-sm", onclick: async e => {
             try {
               await api("/api/watchlist", { method: "POST", body: { symbol } });

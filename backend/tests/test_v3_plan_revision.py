@@ -129,8 +129,8 @@ def test_workbench_displays_recorded_pair_alongside_independent_preview(tmp_path
         for value in (old["plan_id"], new["plan_id"], "intact", "watch", "来源缺失",
                       new["revision_comparison"]["current"]["research"]["valid_until"]):
             expect(card).to_contain_text(value)
-        for title, key in [("账户快照", "account_snapshot_id"), ("行情快照", "snapshot_id"), ("预算版本", "budget_id")]:
-            expect(card.get_by_role("row", name=title).get_by_role("cell")).to_have_text([old[key], new[key]])
+        expect(card.get_by_role("row", name="预算版本").get_by_role("cell")).to_have_text(
+            [old["budget_id"], new["budget_id"]])
         for name, plan in [("复算前版", old), ("复算本版", new)]:
             card.get_by_role("button", name=name).click()
             expect(card).to_contain_text(f"复算一致 · {plan['action']} · {plan['quantity']} 股")

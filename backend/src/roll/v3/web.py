@@ -25,7 +25,7 @@ from roll.v3.development_replay import prepare_development, read_development_rec
 from roll.v3.etf_basket import build_etf_daily_report
 from roll.v3.etf_basket_versions import list_comparison_baskets
 from roll.v3.etf_history import build_etf_history_report
-from roll.v3.etf_replay import freeze_etf_report, replay_etf_report
+from roll.v3.etf_replay import freeze_etf_report, replay_etf_report, saved_etf_reports
 from roll.v3.etf_sync import EtfSyncRunner
 from roll.v3.experiment import list_experiments, read_experiment
 from roll.v3.harness_settings import settings as harness_settings
@@ -104,7 +104,7 @@ class OutflowInput(BaseModel):
 
 
 class CashReserveInput(BaseModel):
-    symbol: str
+    symbol: str | None = None
     budget_id: str
     cash_reserve: Decimal = Field(ge=0)
     scheduled_outflows: list[OutflowInput] = Field(default_factory=list)
@@ -382,7 +382,8 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
 
     @app.post("/api/account/{book_id}/cash-reserve")
     def adjust_cash_reserve(book_id: str, payload: CashReserveInput):
-        return plans.adjust_cash_reserve(book_id, now=clock(), **payload.model_dump(exclude_unset=True))
+        return plans.adjust_cash_reserve(book_id, payload.symbol, now=clock(),
+                                         **payload.model_dump(exclude={"symbol"}, exclude_unset=True))
 
     @app.post("/api/account/{book_id}/cash")
     def record_cash(book_id: str, payload: CashInput):
@@ -461,6 +462,10 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
     @app.get("/api/market/etf/baskets")
     def get_etf_baskets(as_of: str | None = None):
         return list_comparison_baskets(data_dir, as_of=as_of)
+
+    @app.get("/api/market/etf/reports")
+    def saved_reports():
+        return saved_etf_reports(data_dir)
 
     @app.post("/api/market/etf/reports")
     def freeze_etf_daily_report(payload: EtfReportInput):

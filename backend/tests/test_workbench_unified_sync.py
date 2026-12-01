@@ -4,9 +4,11 @@ from fastapi.testclient import TestClient
 from roll.v3.web import create_app
 from test_pipeline_horizons import months, observation
 from test_pipeline_upstream import CREDIT, TrackingExecutor
+from test_v3_decision_flow import clock
 
 CUTOFF = "2026-02-20T18:00:00+08:00"
 STOCK, OTHER = "600362.SH", "600150.SH"
+
 
 
 def test_sync_returns_committed_reports_and_persistent_checks(tmp_path):
@@ -74,12 +76,14 @@ def test_every_view_submits_only_the_topbar_sync_and_preserves_etf_context(tmp_p
         expect(page.get_by_label("复查已有输入")).to_be_checked()
         expect(page.get_by_label("固定对照篮子版本")).to_have_value("selected")
         expect(page.get_by_label("观察交易日")).to_have_value(day)
-        page.get_by_role("button", name="冻结当前报表").click()
-        expect(page.locator(".etf-replay")).to_contain_text("已冻结")
-        assert page.get_by_label("报表引用").input_value()
+        page.get_by_text("保存与回看", exact=True).click()
+        page.get_by_role("button", name="保存当前报表").click()
+        expect(page.locator(".etf-replay")).to_contain_text("已保存")
+        expect(page.get_by_label("已保存报表")).not_to_have_value("")
 
 
-def test_credit_sync_keeps_old_brief_and_ledger_usable_during_execution(tmp_path):
+
+def test_credit_sync_keeps_old_brief_and_ledger_usable_during_execution(tmp_path, clock):
     from time import monotonic, sleep
     from playwright.sync_api import expect
     from roll.v3.storage import database
@@ -153,7 +157,7 @@ def test_credit_sync_keeps_old_brief_and_ledger_usable_during_execution(tmp_path
             assert client.get("/api/reviews/" + registration["registration_id"]).json()["plans"][0]["actual"]["status"] == "CONFIRMED"
         finally:
             engine.release.set()
-        page.get_by_role("link", name="概览", exact=True).click()
+        page.get_by_role("link", name="首页", exact=True).click()
         expect(mid).not_to_have_attribute("data-result-id", old["result_id"])
         expect(mid).to_contain_text("15%")
         page.reload()
@@ -306,7 +310,7 @@ def test_overview_shows_late_native_quote_without_refresh(tmp_path):
         short = page.locator('[data-scenario="market_short"]')
         try:
             page.get_by_role("button", name="同步数据").click()
-            expect(short).to_contain_text("证据不足")
+            expect(short).to_contain_text("资料不足")
         finally:
             release.set()
         expect(short).to_contain_text("今日更新", timeout=10000)

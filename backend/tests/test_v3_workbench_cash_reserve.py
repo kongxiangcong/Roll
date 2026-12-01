@@ -276,3 +276,21 @@ def test_two_opportunities_spend_shared_drawdown_only_on_confirmation(tmp_path, 
         remaining, = confirmed["plans"]
         assert remaining["symbol"] == SYMBOL and remaining["quantity"] == 0
         assert Decimal(remaining["comparison"]["drawdown"]["pending_loss"]) == Decimal("605.01")
+
+
+def test_home_reserve_before_first_plan(tmp_path, clock):
+    ledger = AccountLedger(tmp_path)
+    now = clock[0]
+    ledger.initialize("real", cash="2200", available_cash="2200", effective_at=now, known_at=now)
+    ledger.set_risk_budget("real", budget_id="first", effective_at=now, known_at=now, cash_reserve=0,
+                           max_total_exposure=1, max_symbol_exposure="0.5", max_industry_exposure=1)
+    with TestClient(create_app(tmp_path)) as api:
+        change = {"cash_reserve": "500", "budget_id": "first"}
+        saved = api.post("/api/account/real/cash-reserve", json=change)
+        assert saved.is_success, saved.text
+        assert saved.json()["decision"]["plans"] == []
+        account = api.get("/api/overview").json()["account_summary"]
+        assert Decimal(account["cash_available_to_allocate"]) == 1700
+        assert Decimal(account["risk_budget"]["max_symbol_exposure"]) == Decimal("0.5")
+        assert account["risk_budget"]["budget_id"] == saved.json()["budget_id"]
+        assert api.post("/api/account/real/cash-reserve", json=change).is_client_error

@@ -42,7 +42,6 @@ function replayButton(api, side, label) {
       const result = await api("/api/plans/" + encodeURIComponent(side.plan_id) + "/replay");
       const plan = result.recomputed;
       report.replaceChildren(el("p", {}, `${result.matches ? "复算一致" : "复算差异"} · ${plan.action} · ${plan.quantity} 股 · 占用 ¥${plan.cash_reserved}`),
-        el("p", {}, "冻结输入 " + result.decision_input_id),
         ...Object.entries(plan.reasons).map(([level, reasons]) => el("p", {}, level + " · " + reasons.map(reasonLabel).join("、"))));
     } catch (err) { report.textContent = err.message; }
     finally { run.disabled = false; }
@@ -91,7 +90,6 @@ export function revisionCard(diff, api, followups = []) {
       el("thead", {}, el("tr", {}, el("th", {}, "比较项"), previous ? el("th", {}, "前版") : null, el("th", {}, "本版"))),
       el("tbody", {},
         row("档案版本", s => s.dossier_version), row("来源结果", s => s.source_result_id || "来源缺失"),
-        row("账户快照", s => s.account_snapshot_id), row("行情快照", s => s.snapshot_id),
         row("预算版本", s => s.budget_id),
         ...((current.subjective_plan || previous?.subjective_plan) ? [
           row("确认预案版本", s => s.subjective_plan?.version), row("预案确认人", s => s.subjective_plan?.confirmed_by),

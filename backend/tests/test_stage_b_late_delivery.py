@@ -24,10 +24,10 @@ def test_fill_opens_order_time_terms_after_late_publication(tmp_path, clock):
     with workbench_browser(app) as (page, client):
         page.set_default_timeout(5000)
         page.goto(f"http://roll.test/#decision/{SYMBOL}")
-        page.get_by_role("button", name="冻结登记").click()
+        page.get_by_role("button", name="盘后登记").click()
         page.get_by_role("button", name="预览整本账登记").click()
-        page.get_by_role("button", name="确认整本账冻结登记").click()
-        expect(page.locator("#toast")).to_contain_text("已冻结并登记")
+        page.get_by_role("button", name="确认整本账登记").click()
+        expect(page.locator("#toast")).to_contain_text("已登记盘后计划")
         expect(page.get_by_role("button", name="结算影子")).to_be_visible()
         registration, = client.get("/api/reviews").json()
         review_url = f"/api/reviews/{registration['registration_id']}"

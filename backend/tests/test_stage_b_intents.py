@@ -13,9 +13,9 @@ def test_overview_opens_stock_initial_without_account_or_tracking(tmp_path):
     app = create_app(tmp_path, research_provider=lambda _: {"observations": [row]}, clock=lambda: AS_OF)
     with workbench_browser(app) as (page, client):
         page.goto("http://roll.test/")
-        intent = page.get_by_role("region", name="这次要改变什么")
+        intent = page.get_by_role("region", name="观察池")
         intent.get_by_label("标的代码").fill(symbol, timeout=3500)
-        intent.get_by_role("button", name="了解一只新股票").click()
+        intent.get_by_role("button", name="打开研究").click()
         card = page.get_by_role("region", name="个股研究结果")
         card.get_by_role("button", name="了解这只股票").click()
         expect(card).to_contain_text("资料截止")

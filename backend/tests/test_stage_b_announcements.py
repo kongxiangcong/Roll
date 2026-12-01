@@ -146,10 +146,10 @@ invalidation_triggers:
 
     with workbench_browser(create_app(tmp_path, research_provider=available_prices)) as (page, client):
         page.goto("http://roll.test/#decision/" + SYMBOL)
-        page.get_by_role("button", name="冻结登记").click()
+        page.get_by_role("button", name="盘后登记").click()
         page.get_by_role("button", name="预览整本账登记").click()
-        page.get_by_role("button", name="确认整本账冻结登记").click()
-        expect(page.locator("#toast")).to_contain_text("已冻结并登记")
+        page.get_by_role("button", name="确认整本账登记").click()
+        expect(page.locator("#toast")).to_contain_text("已登记盘后计划")
         registration, = client.get("/api/reviews").json()
         page.goto("http://roll.test/#decision/" + SYMBOL + "/review/" + registration["registration_id"])
         page.get_by_placeholder("公告线索或跟进问题").fill("新增存货减值已核实？")
@@ -164,7 +164,7 @@ invalidation_triggers:
         plan = client.get("/api/plans/" + plan_id).json()
         assert (plan["action"], plan["quantity"]) == ("SELL", 400)
         row = page.get_by_role("region", name="新增存货减值已核实？")
-        expect(row.get_by_text("证据不足", exact=True)).to_be_visible()
+        expect(row.get_by_text("资料不足", exact=True)).to_be_visible()
         row.get_by_role("button", name="打开本次研究结果").click()
         expect(row).to_contain_text("核心依据不足")
         expect(row.get_by_role("button", name="据此起草/更新交易档案约束")).to_have_count(0)
@@ -188,7 +188,7 @@ invalidation_triggers:
         later = page.get_by_role("region", name=supplement)
         later.get_by_role("button", name="打开本次研究结果").click()
         later.get_by_role("button", name="据此起草/更新交易档案约束").click()
-        citation = next(e["id"] for e in json.loads(later.get_by_label("引用证据", exact=True).input_value())
+        citation = next(e["id"] for e in json.loads(later.get_by_label("引用材料", exact=True).input_value())
                         if e.get("document_id") == "JC-2026-11-S")
         basis = json.loads(later.get_by_label("约束依据", exact=True).input_value())
         basis["fundamental_gate"] = {"evidence_refs": [citation]}

@@ -240,10 +240,12 @@ def _snapshot(db, snapshot_id):
     result = dict(row)
     result['scope'] = json.loads(result['scope'])
     result['source_priority'] = json.loads(result['source_priority'])
+    calendar = db.execute('SELECT sessions FROM research_snapshot_calendar WHERE snapshot_id=?',
+                          (snapshot_id,)).fetchone()
+    if calendar:
+        result['calendar_extension'] = json.loads(calendar[0])
     if result['selection_rules_version'] in (LEGACY_RESEARCH_RULES, RESEARCH_SELECTION_RULES):
-        calendar = db.execute('SELECT sessions FROM research_snapshot_calendar WHERE snapshot_id=?',
-                              (snapshot_id,)).fetchone()
-        result['calendar_extension'] = json.loads(calendar[0]) if calendar else []
+        result.setdefault('calendar_extension', [])
         result['requested_at'] = db.execute('SELECT requested_at FROM research_snapshot_clock WHERE snapshot_id=?',
                                             (snapshot_id,)).fetchone()[0]
         return result

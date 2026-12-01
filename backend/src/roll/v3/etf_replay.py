@@ -35,6 +35,17 @@ def freeze_etf_report(data_dir, **options):
     return {**report, 'report_id': report_id}
 
 
+def saved_etf_reports(data_dir):
+    with database(data_dir) as db:
+        ensure_schema(db, _SCHEMA)
+        return [dict(row) for row in db.execute("""
+            SELECT report_id, json_extract(manifest, '$.trade_date') AS trade_date,
+                   json_extract(manifest, '$.basket.version') AS basket_version,
+                   json_extract(manifest, '$.cutoff') AS as_of
+            FROM etf_frozen_report ORDER BY trade_date DESC, rowid DESC
+        """)]
+
+
 def load_frozen_etf_report(data_dir, report_id, *, trade_date=None, db):
     """Resolve an immutable report reference and its source DataSnapshot."""
     ensure_schema(db, _SCHEMA)

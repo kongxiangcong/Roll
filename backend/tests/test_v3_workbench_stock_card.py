@@ -298,6 +298,7 @@ def test_review_can_show_immediate_stock_gaps_without_any_prior_clue(tmp_path):
     engine = OfflineExecutor()
     with workbench_browser(create_app(tmp_path, scenario_executor=engine, clock=lambda: AS_OF)) as (page, _):
         page.goto("http://roll.test/#decision/" + STOCK)
+        page.get_by_role("link", name="打开个股研究").click()
         card = page.get_by_role("region", name="个股研究结果")
         card.get_by_role("button", name="了解这只股票").click(timeout=3500)
         expect(card).to_contain_text("核心依据不足")

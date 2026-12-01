@@ -35,7 +35,7 @@ export function stockResult(result, previous) {
   });
   const diff = payload.diff_from_previous;
   return el("section", { class: "stock-result" }, el("h3", {}, payload.headline),
-    el("small", {}, "资料截止 " + result.public_input.snapshot.as_of + " · 依据所属期 " + (result.basis_date || "待补证据")),
+    el("small", {}, "资料截止 " + result.public_input.snapshot.as_of + " · 依据所属期 " + (result.basis_date || "资料待补")),
     result.status === "delivered" ? stockReadings(result.precomputed_metrics) : null,
     findings.length ? el("ul", {}, findings) : null,
     result.parent_result_id ? details("相对上版变化",
