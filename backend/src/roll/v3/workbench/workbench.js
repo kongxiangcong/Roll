@@ -156,7 +156,7 @@ function updateNav() {
 
 /* ---------- Account Detail Drawer ---------- */
 function openAccountDrawer(acct) {
-  drawerBody.replaceChildren(
+  drawerBody.replaceChildren(...[
     el("div", { class: "kpi-grid-2" },
       kpi("总资产", money(acct.total_nav)),
       kpi("可用现金", money(acct.available_cash)),
@@ -195,7 +195,7 @@ function openAccountDrawer(acct) {
         ))),
       )),
     ) : null,
-  );
+  ].filter(Boolean));
   drawerBackdrop.hidden = false;
 }
 
@@ -918,9 +918,19 @@ async function renderLab() {
   if (state.view !== "lab" || location.hash !== hash || state.bookId !== bookId) return;
   const watched = watchlist.find(item => item.symbol === symbol);
   const existing = app.querySelector(".stock-card");
-  const reader = state.labTab === "research" && (
-    existing?.dataset.route === hash && existing.dataset.book === bookId && existing.dataset.symbol === symbol
-      ? existing : stockCard(api, symbol, null, bookId));
+  const sameReader = existing?.dataset.route === hash && existing.dataset.book === bookId && existing.dataset.symbol === symbol;
+  const reader = state.labTab === "research" &&
+    (sameReader ? existing : stockCard(api, symbol, null, bookId, refreshPublishedDossier));
+  if (reader && sameReader && app.querySelector(".legacy-research-tools")?.open) {
+    content.querySelector(".legacy-research-tools").open = true;
+  }
+  async function refreshPublishedDossier() {
+    const current = () => reader.isConnected && location.hash === hash && state.bookId === bookId;
+    try {
+      const latest = await api(`/api/research/${encodeURIComponent(symbol)}/dossiers`);
+      if (current()) app.querySelector(".thesis-card")?.replaceWith(thesisCard(latest));
+    } catch (err) { if (current()) showToast(err.message, true); }
+  }
   const tracking = trackingControls({ api, watchlist, book: bookId, simulated: isSimulatedBook(bookId), symbol, strategies,
     refresh: render, notify: showToast });
   app.replaceChildren(
@@ -932,6 +942,28 @@ async function renderLab() {
         catch (err) { showToast(err.message, true); await render(); }
       } }, "加入观察")),
     ...(reader ? [reader] : []), content,
+  );
+}
+
+function thesisCard(dossier) {
+  return el("section", { class: "card stack thesis-card", "aria-label": "当前生效逻辑" },
+    el("div", { class: "card-head" },
+      el("span", { class: "card-title" }, "当前生效逻辑"),
+      dossier ? el("span", { class: "muted num" }, `${dossier.version} · 有效至 ${dateTimeFormat.format(new Date(dossier.valid_until))}`) : null,
+    ),
+    dossier ? el("div", { class: "stack" },
+      el("div", { class: "focus-pills" },
+        el("span", { class: gatePillClass(dossier.fundamental_gate) }, `基本面 · ${label(dossier.fundamental_gate)}`),
+        el("span", { class: thesisPillClass(dossier.thesis_status) }, `逻辑 · ${label(dossier.thesis_status)}`),
+      ),
+      el("p", {}, "策略白名单 · " + (dossier.strategy_whitelist?.join("、") || "无")),
+      el("div", {}, "证伪触发条件", dossier.invalidation_triggers?.length
+        ? el("ul", {}, dossier.invalidation_triggers.map(t => el("li", {},
+          [t.condition || t.description || t.feature || t.id, t.operator, t.threshold, t.effect]
+            .filter(v => v != null).join(" "))))
+        : " · 无"),
+      dossier.hypothesis ? el("p", {}, dossier.hypothesis) : null,
+    ) : el("div", { class: "empty-state" }, "尚未发布研究档案"),
   );
 }
 
@@ -947,20 +979,6 @@ async function buildResearchTab(dossier, tasks) {
       params: { version: latestAttempt.draft_version },
     }).catch(() => null);
   }
-
-  const thesisCard = el("section", { class: "card stack" },
-    el("div", { class: "card-head" },
-      el("span", { class: "card-title" }, "当前生效逻辑"),
-      dossier ? el("span", { class: "muted num" }, `有效至 ${String(dossier.valid_until || "").slice(0, 10)}`) : null,
-    ),
-    dossier ? el("div", { class: "stack" },
-      el("div", { class: "focus-pills" },
-        el("span", { class: gatePillClass(dossier.fundamental_gate) }, `基本面 · ${label(dossier.fundamental_gate)}`),
-        el("span", { class: thesisPillClass(dossier.thesis_status) }, `逻辑 · ${label(dossier.thesis_status)}`),
-      ),
-      dossier.hypothesis ? el("p", {}, dossier.hypothesis) : null,
-    ) : el("div", { class: "empty-state" }, "尚未发布研究档案"),
-  );
 
   const taskListCard = el("section", { class: "card stack" },
     el("div", { class: "card-head" }, el("span", { class: "card-title" }, "研究任务")),
@@ -1075,9 +1093,12 @@ async function buildResearchTab(dossier, tasks) {
     }, reviewerInput, el("button", { type: "submit", class: "btn btn-primary btn-sm" }, "确认发布")),
   ) : null;
 
-  return el("div", { class: "grid-split" },
-    el("div", { class: "stack" }, thesisCard, taskListCard),
-    el("div", { class: "stack" }, newTaskCard, draftCard),
+  const open = tasks.some(t => t.awaiting_publication || ["pending", "running", "cancelling"].includes(t.latest_attempt?.status));
+  return el("div", { class: "stack" }, thesisCard(dossier),
+    el("details", { class: "card legacy-research-tools", open },
+      el("summary", {}, "高级 · 旧版档案任务与原始 Markdown 草稿"),
+      el("div", { class: "grid-split" }, taskListCard, el("div", { class: "stack" }, newTaskCard, draftCard)),
+    ),
   );
 }
 
