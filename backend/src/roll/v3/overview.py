@@ -434,6 +434,8 @@ def build_overview(data_dir, *, book_id="real", as_of=None, include_watchlist=Tr
         )
     latest_trade_date = max((m["trade_date"] for m in metrics.values() if m["trade_date"]), default=None)
     account_summary, holdings = _account_summary(account, book_id, cutoff, watch_map, metrics)
+    role = AccountLedger(data_dir).baseline_role(book_id)
+    account_summary["simulated"] = role if role is not None else book_id == "m0a-example"
     if account:
         summary = PlanLedger(data_dir).commitment_summary(book_id, as_of=cutoff)
         account_summary.update({field: summary[field] for field in (

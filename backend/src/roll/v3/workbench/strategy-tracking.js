@@ -9,7 +9,7 @@ export function ruleCandidates(plan) {
       (item.applicability_reasons.map(reasonLabel).join("、") || "符合本票规则策略适用条件"))));
 }
 
-export function trackingControls({ api, watchlist, book, symbol, strategies, refresh, notify }) {
+export function trackingControls({ api, watchlist, book, simulated = false, symbol, strategies, refresh, notify }) {
   const stock = watchlist.find(item => item.symbol === symbol);
   const tracked = stock?.tracking_mode === "plan";
   const eligible = strategies.filter(item => item.production_eligible);
@@ -20,7 +20,7 @@ export function trackingControls({ api, watchlist, book, symbol, strategies, ref
       let version;
       if (mode === "plan") {
         version = choose.value;
-        const { plans } = await api("/api/plans/compare", { method: "POST", body: { book_id: book, symbols: [symbol] } });
+        const { plans } = await api("/api/plans/compare", { method: "POST", body: { book_id: book, simulated, symbols: [symbol] } });
         const plan = plans.find(item => item.symbol === symbol);
         const candidate = plan.candidates.find(item => item.strategy_version === version);
         if (!candidate || candidate.simulation_only) throw Error("尚无适用且已准入的预案");

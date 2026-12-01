@@ -26,6 +26,7 @@ const state = {
   view: "overview",
   symbol: "600362.SH",
   bookId: "real",
+  books: [],
   labTab: "research",
   selectedTaskId: null,
   selectedDevTaskId: null,
@@ -209,10 +210,28 @@ function kpi(title, value, sub, subClass = "") {
   );
 }
 
+function isSimulatedBook(bookId) {
+  return state.books.find(book => book.book_id === bookId)?.simulated ?? false;
+}
+
+async function loadBooks() {
+  state.books = await api("/api/books");
+  bookSelect.replaceChildren(...state.books.map(({ book_id, simulated }) => {
+    const title = book_id === "real" ? "实盘账本" : book_id === "m0a-example" ? "演练账本"
+      : book_id + (simulated ? "（模拟）" : "（实盘）");
+    return el("option", { value: book_id }, title);
+  }));
+  const saved = sessionStorage.getItem("roll:bookId");
+  state.bookId = state.books.some(book => book.book_id === saved) ? saved : "real";
+  bookSelect.value = state.bookId;
+  bookSelect.disabled = false;
+}
+
 bookSelect.addEventListener("change", () => {
   overviewReturn = null;
   drawerBackdrop.hidden = true;
   state.bookId = bookSelect.value;
+  sessionStorage.setItem("roll:bookId", state.bookId);
   render();
 });
 
@@ -709,7 +728,7 @@ async function renderRegisteredPlan(id, symbol, bookId) {
       actual.append(actualOutcomeForm(api, id, symbol, showToast, render));
     }
     if (review.mode && review.mode !== "reconstructed") body.append(decisionFlow({
-      api, book: review.actual_book_id, symbol, watchlist: [], notify: showToast, registrationId: id }));
+      api, book: review.actual_book_id, simulated: isSimulatedBook(review.actual_book_id), symbol, watchlist: [], notify: showToast, registrationId: id }));
   } catch (err) {
     if (location.hash !== hash || state.bookId !== bookId) return;
 
@@ -725,7 +744,7 @@ async function renderDecision() {
   if (source === "budget") {
     const account = await api("/api/account", { params: { book_id: bookId } });
     if (location.hash !== hash || state.bookId !== bookId) return;
-    app.replaceChildren(decisionFlow({ api, book: bookId, symbol: state.symbol, watchlist: [],
+    app.replaceChildren(decisionFlow({ api, book: bookId, simulated: isSimulatedBook(bookId), symbol: state.symbol, watchlist: [],
       notify: showToast, budgetAccount: account }));
     return;
   }
@@ -757,7 +776,7 @@ async function renderDecision() {
           onclick: async () => {
             try {
               const res = await api("/api/plans/preview", {
-                method: "POST", body: { book_id: state.bookId, symbols: [state.symbol] },
+                method: "POST", body: { book_id: bookId, simulated: isSimulatedBook(bookId), symbols: [state.symbol] },
               });
               const selected = res.plans?.find(p => p.symbol === state.symbol);
               if (selected) planBody.replaceChildren(createPlanBody(selected));
@@ -784,7 +803,7 @@ async function renderDecision() {
         form.scrollIntoView({ block: "nearest" });
       } }, "手动退出规划")) : null,
     accountEntry(api, bookId, state.symbol, showToast, activePlan || {}),
-    trackingControls({ api, watchlist, book: bookId, symbol: state.symbol, strategies, refresh: render, notify: showToast }),
+    trackingControls({ api, watchlist, book: bookId, simulated: isSimulatedBook(bookId), symbol: state.symbol, strategies, refresh: render, notify: showToast }),
   );
 
   // Right Card: Execution & Review + Followup Launch
@@ -838,7 +857,7 @@ async function renderDecision() {
   app.replaceChildren(
     el("div", { class: "view-bar" }, symbolBar(watchlist, "decision")),
     el("div", { class: "grid-split" }, planCard, reviewCard),
-    decisionFlow({ api, book: bookId, symbol: state.symbol, watchlist, notify: showToast,
+    decisionFlow({ api, book: bookId, simulated: isSimulatedBook(bookId), symbol: state.symbol, watchlist, notify: showToast,
                    registrationId: latestReview?.actual_book_id === bookId ? latestReview.registration_id : null }),
     ...(watchlist.some(item => item.symbol === state.symbol)
       ? [subjectivePlanPanel({ api, book: bookId, symbol: state.symbol, strategies })] : []),
@@ -910,7 +929,7 @@ async function renderLab() {
       if (current()) app.querySelector(".thesis-card")?.replaceWith(thesisCard(latest));
     } catch (err) { if (current()) showToast(err.message, true); }
   }
-  const tracking = trackingControls({ api, watchlist, book: bookId, symbol, strategies,
+  const tracking = trackingControls({ api, watchlist, book: bookId, simulated: isSimulatedBook(bookId), symbol, strategies,
     refresh: render, notify: showToast });
   app.replaceChildren(
     el("div", { class: "view-bar" }, symbolBar(watchlist, "lab"), seg),
@@ -1261,8 +1280,13 @@ async function render() {
   }
 }
 
-window.addEventListener("hashchange", render);
-render();
+try {
+  await loadBooks();
+  window.addEventListener("hashchange", render);
+  render();
+} catch (err) {
+  app.replaceChildren(el("div", { class: "card empty-state" }, err.message));
+}
 mountSync({ api, notify: showToast, formatTime: value => dateTimeFormat.format(new Date(value)),
   etfView: () => state.view === "market" && state.market.theme === "etf",
   refreshReports: () => { if (state.view === "overview" || state.view === "market") render(); },
