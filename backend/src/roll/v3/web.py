@@ -333,7 +333,9 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
         return receipt
 
     @app.get("/")
-    def index():
+    def index(variant: str | None = None):
+        if os.environ.get("ROLL_WORKBENCH_PROTOTYPE") == "1" and variant in {"A", "B", "C"}:
+            return FileResponse(ASSETS.with_name("workbench-prototype.html"))
         return FileResponse(ASSETS / "index.html")
 
     @app.get("/api/overview")

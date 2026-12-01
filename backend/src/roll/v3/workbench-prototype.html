@@ -1,0 +1,185 @@
+<!doctype html>
+<!-- THROWAWAY PROTOTYPE · Roll 首页布局评估 · 纯样例数据，内存状态，无后端；评估完即删 -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Roll</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#1d2125;background:#f5f4f0;padding-bottom:84px}
+header{display:flex;gap:16px;align-items:baseline;padding:18px 28px;max-width:1240px;margin:auto}
+header b{font-size:20px;letter-spacing:.5px}header span{color:#7a7f85;font-size:13px}
+main{max-width:1240px;margin:auto;padding:0 28px;display:grid;gap:18px}
+.card{background:#fff;border-radius:14px;padding:20px 22px;min-width:0}
+h2{font-size:17px;margin:0 0 12px}h3{font-size:13px;color:#7a7f85;font-weight:500;margin:18px 0 8px}
+small{display:block;color:#7a7f85;font-size:12px}.muted{color:#7a7f85;font-size:13px}
+.up{color:#c8312c}.dn{color:#1f8a4c}
+button{font:inherit;font-size:13px;border:1px solid #d7d5cf;background:#fff;border-radius:8px;padding:6px 12px;cursor:pointer;color:inherit}
+button.pri{background:#1d2125;color:#fff;border-color:#1d2125}button.ghost{background:transparent}
+button:disabled{color:#a5a5a5;background:#f1f0ec;cursor:not-allowed}
+button.lk{border:0;padding:0;background:none;font-weight:600;font-size:15px}button.lk:hover{text-decoration:underline}
+button.mini{padding:1px 8px;font-size:12px}
+.tag{font-size:12px;padding:2px 8px;border-radius:99px;background:#f0efe9;color:#5b6066;white-space:nowrap}
+.tag.ok{background:#e6f1ea;color:#1f6b3e}
+.line{display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid #f0efe9}.line>div:first-child{flex:1}.r{text-align:right}
+.hrow{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.avail b,.big b{font-size:26px;margin:0 4px}
+.plan{border:1px solid #ecebe6;border-radius:12px;padding:14px 16px;margin-bottom:12px}
+.plan.on,.prow.on{border-color:#9ccaa9;background:#f6fbf7}
+.plan p{margin:6px 0 10px}.act{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.kv{display:flex;justify-content:space-between;align-items:center;padding:6px 0}
+.kv.big b{font-size:22px}
+.foot{border-top:1px solid #f0efe9;margin-top:6px;padding-top:6px}
+.ed{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}
+.ed input{width:96px;font:inherit;padding:4px 8px;border:1px solid #bbb;border-radius:6px}
+.err{color:#c8312c;font-size:12px;font-style:normal}
+.chips{display:flex;flex-wrap:wrap;gap:8px}.chip{border-radius:99px}.chip.on{border-color:#1d2125}
+.rh{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px}
+.rh h2 small{display:inline;margin-left:6px;font-weight:400}.px b{font-size:20px}
+.lead{font-size:16px;margin:4px 0 8px}ul{margin:0 0 8px;padding-left:20px}.risk{color:#8a5a00;font-size:14px}
+dl{display:grid;grid-template-columns:48px 1fr;gap:6px 12px;margin:0}dt{color:#7a7f85}dd{margin:0}
+table{width:100%;border-collapse:collapse;font-size:14px}
+td,th{padding:8px 6px;text-align:right;border-top:1px solid #f0efe9;white-space:nowrap}
+th{color:#7a7f85;font-weight:500;border:0}td:first-child,th:first-child{text-align:left;white-space:normal}
+.A{grid-template-columns:1fr 1fr}.A .wide{grid-column:1/-1}
+.B{grid-template-columns:260px 1fr;align-items:start}
+.list{background:#fff;border-radius:14px;padding:8px;position:sticky;top:12px}.list h3{margin:12px 10px 4px}
+.item{display:flex;justify-content:space-between;gap:8px;width:100%;border:0;border-radius:8px;padding:9px 10px;text-align:left;font-size:14px}
+.item.on{background:#1d2125;color:#fff}.item.on .up,.item.on .dn{color:inherit}
+.list hr{border:0;border-top:1px solid #eee;margin:8px}.pad{padding:0 10px}.reader{min-height:60vh}
+.C{grid-template-columns:repeat(3,1fr)}.C .ledger{grid-column:1/-1}.C>section:nth-child(2){grid-column:span 2}
+.bar{display:flex;height:22px;border-radius:6px;overflow:hidden;margin:14px 0;background:#eee}.bar i{display:block;transition:flex .3s}
+.res,.dot.res{background:#d9c9a3}.used,.dot.used{background:#5c7cba}.free,.dot.free{background:#6cb38a}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
+.cells{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.cells b{font-size:18px}
+.prow{display:grid;grid-template-columns:1fr auto auto;gap:14px;align-items:center;padding:12px 14px;border:1px solid #ecebe6;border-radius:10px;margin-bottom:10px}
+.vbar{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);display:flex;gap:10px;align-items:center;background:#1d2125;color:#fff;padding:6px;border-radius:99px;box-shadow:0 6px 20px #0003;font-size:13px;z-index:9;white-space:nowrap}
+.vbar button{background:#ffffff1f;color:#fff;border:0;border-radius:99px;width:34px;height:30px;padding:0}
+@media(max-width:760px){
+header,main{padding-left:14px;padding-right:14px}
+.A,.B,.C{grid-template-columns:1fr}.A .wide,.C>section{grid-column:auto!important}
+.list{position:static}.cells{grid-template-columns:1fr}
+.prow{grid-template-columns:1fr auto}.prow .act{grid-column:1/-1}
+}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div class="vbar"><button data-act="prev" aria-label="上一个布局">←</button><span id="vl"></span><button data-act="next" aria-label="下一个布局">→</button></div>
+<script>
+// THROWAWAY: 全部状态在内存，刷新即重置（布局除外，由 URL 恢复）
+const ST={
+ '600900':{name:'长江电力',ind:'电力',price:29.40,chg:0.62,take:'来水偏丰，四季度发电量同比回升；分红承诺维持，股息率约 3.4%。',pts:['三峡 11 月来水同比 +8%','乌东德、白鹤滩折旧进入平稳期'],risk:'利率上行压低估值'},
+ '000333':{name:'美的集团',ind:'家电',price:72.15,chg:0.35,take:'海外自有品牌收入增速快于整体，ToB 业务占比提升；分红率维持 60% 以上。',pts:['10 月空调内销出货同比 -3%','库卡订单回暖'],risk:'地产链需求偏弱'},
+ '601288':{name:'农业银行',ind:'银行',price:4.97,chg:0.40,take:'县域贷款增速领先同业，净息差降幅收窄；股息率约 5.1%。',pts:['三季度不良率 1.30%，环比持平','拨备覆盖率保持 300% 以上'],risk:'存款利率下调滞后于贷款'},
+ '600028':{name:'中国石化',ind:'石油石化',price:4.96,chg:-0.20,take:'炼油毛利修复，成品油需求平淡；回购持续推进。',pts:['11 月炼油毛利环比回升','化工板块仍在亏损'],risk:'油价急跌带来库存损失'},
+ '601899':{name:'紫金矿业',ind:'有色金属',price:16.52,chg:1.85,take:'铜金量价齐升，卡莫阿铜矿扩产落地；金价高位贡献主要利润增量。',pts:['2026 年矿产铜指引 115 万吨','资产负债率降至 55%'],risk:'海外项目所在国政策变化'},
+ '300750':{name:'宁德时代',ind:'电池',price:236.80,chg:-1.12,take:'储能电池出货占比升至三成，匈牙利工厂进入爬坡；动力电池价格竞争仍激烈。',pts:['四季度排产环比 +6%','海外收入占比 31%'],risk:'原材料价格反弹压缩毛利'}
+};
+const IND=[['有色金属',1.62,'601899'],['银行',0.48,'601288'],['电力',0.41,'600900'],['家电',0.30,'000333'],['石油石化',-0.22,'600028'],['电池',-1.05,'300750']];
+const LAB=[['趋势跟随','+18.4%','-12.6%','46','继续'],['趋势跟随＋沪深300过滤','+15.1%','-8.3%','31','继续'],['买入持有','+22.7%','-21.9%','—','基准']];
+const V=['A','B','C'],VN={A:'A · 持仓与候选',B:'B · 股票阅读',C:'C · 资金分配'};
+const S={variant:'A',cash:3800,reserve:2000,editing:false,err:'',sym:'601288',pane:'stock',
+ watch:['601288','600028','601899'],
+ hold:[{sym:'600900',qty:100,cost:27.80},{sym:'000333',qty:100,cost:68.20}],
+ plans:[{id:'P1',sym:'601288',qty:200,px:4.97,amt:1000,stop:4.70,why:'回踩 20 日均线后企稳，股息率 5.1%',ok:false},
+        {id:'P2',sym:'600028',qty:200,px:4.96,amt:1000,stop:4.68,why:'放量站上 60 日均线，回购持续',ok:false}]};
+
+const used=()=>S.plans.filter(p=>p.ok).reduce((a,p)=>a+p.amt,0);
+const avail=()=>Math.max(0,S.cash-S.reserve-used());
+const f=n=>Number(n).toLocaleString('zh-CN',{maximumFractionDigits:2});
+const pc=n=>`<span class="${n>0?'up':n<0?'dn':''}">${n>0?'+':''}${n.toFixed(2)}%</span>`;
+const nm=s=>`<button class="lk" data-act="sym" data-sym="${s}">${ST[s].name}</button>`;
+
+const holdings=()=>S.hold.map(h=>{const s=ST[h.sym],g=(s.price/h.cost-1)*100;
+ return `<div class="line"><div>${nm(h.sym)}<small>${h.qty} 股 · 成本 ${h.cost.toFixed(2)}</small></div><div class="r"><b>${f(h.qty*s.price)}</b><small>${pc(g)}</small></div><span class="tag">继续持有</span></div>`}).join('');
+const chips=()=>S.watch.map(s=>`<button class="chip ${s===S.sym?'on':''}" data-act="sym" data-sym="${s}">${ST[s].name} ${pc(ST[s].chg)}</button>`).join('')||'<span class="muted">暂无</span>';
+const resv=()=>S.editing
+ ?`<span class="ed"><input id="rv" aria-label="生活费预留（元）" type="number" min="0" step="0.01" value="${S.reserve}"><button class="pri" data-act="saveR">保存</button><button class="ghost" data-act="cancelR">取消</button>${S.err?`<em class="err">${S.err}</em>`:''}</span>`
+ :`<span><b>${f(S.reserve)}</b> <button class="mini" data-act="editR">调整</button></span>`;
+const moneyRows=withAvail=>`<div class="kv"><span>账户现金</span><b>${f(S.cash)}</b></div><div class="kv"><span>生活费预留</span>${resv()}</div><div class="kv"><span>计划占用</span><b>${f(used())}</b></div>${withAvail?`<div class="kv big"><span>可投入</span><b>${f(avail())}</b></div>`:''}`;
+
+function plan(p,mode){
+ const btn=p.ok?`<span class="tag ok">计划已确认</span><span class="tag">待执行</span><button class="ghost" data-act="undo" data-id="${p.id}">撤销计划</button>`
+  :avail()>=p.amt?`<button class="pri" data-act="confirm" data-id="${p.id}">确认计划</button>`:`<button disabled>可投入不足</button>`;
+ if(mode==='row')return `<div class="prow ${p.ok?'on':''}"><div>${nm(p.sym)}<small>买入 ${p.qty} 股 · 止损 ${p.stop.toFixed(2)} · ${p.why}</small></div><b>${f(p.amt)}</b><div class="act">${btn}</div></div>`;
+ return `<div class="plan ${p.ok?'on':''}">${mode==='bare'?'':`<div class="hrow">${nm(p.sym)}<b>${f(p.amt)} 元</b></div>`}<div class="muted">买入 ${p.qty} 股 · 参考价 ${p.px.toFixed(2)} · 止损 ${p.stop.toFixed(2)}${mode==='bare'?` · ${f(p.amt)} 元`:''} · 含税费</div><p>${p.why}</p><div class="act">${btn}</div></div>`;
+}
+function research(s){const d=ST[s],w=S.watch.includes(s),h=S.hold.find(x=>x.sym===s);
+ return `<div class="rh"><h2>${d.name}<small>${s} · ${d.ind}</small></h2><div class="px"><b>${d.price.toFixed(2)}</b> ${pc(d.chg)}</div></div>
+ <p class="lead">${d.take}</p><ul>${d.pts.map(x=>`<li>${x}</li>`).join('')}</ul><p class="risk">风险　${d.risk}</p>
+ <div class="act">${h?`<span class="tag">持有 ${h.qty} 股</span>`:''}<button class="${w?'ghost':''}" data-act="watch" data-sym="${s}">${w?'移出观察':'加入观察'}</button></div>`;}
+const brief=()=>`<h2>市场</h2><dl><dt>长期</dt><dd>估值处于近十年中位偏下，股债比较仍偏向股票</dd><dt>中期</dt><dd>社融增速企稳，宽基 ETF 本周净申购约 86 亿元</dd><dt>短期</dt><dd>两市成交 1.12 万亿，较昨日缩量 7%；红利与有色领涨</dd></dl>
+ <h3>行业</h3>${IND.map(i=>`<div class="line"><div>${i[0]}</div>${pc(i[1])}<span>${nm(i[2])}</span></div>`).join('')}`;
+const lab=()=>`<h2>实验</h2><table><tr><th>策略 <span class="muted">2020–2023 开发期</span></th><th>收益</th><th>最大回撤</th><th>交易</th><th>结论</th></tr>${LAB.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;
+
+const views={
+ A:()=>`<main class="A">
+ <section class="card"><h2>持仓</h2>${holdings()}<h3>观察</h3><div class="chips">${chips()}</div></section>
+ <section class="card"><div class="hrow"><h2>候选计划</h2><div class="avail">可投入<b>${f(avail())}</b>元</div></div>${S.plans.map(p=>plan(p)).join('')}<div class="foot">${moneyRows(false)}</div></section>
+ <section class="card wide">${research(S.sym)}</section>
+ <section class="card">${brief()}</section>
+ <section class="card">${lab()}</section></main>`,
+ B:()=>{
+  const it=(a,k,label,right,on)=>`<button class="item ${on?'on':''}" data-act="${a}" data-${a==='sym'?'sym':'pane'}="${k}"><span>${label}</span><span>${right}</span></button>`;
+  const isS=s=>S.pane==='stock'&&S.sym===s, inHP=s=>S.hold.some(h=>h.sym===s)||S.plans.some(p=>p.sym===s);
+  let body;
+  if(S.pane==='market')body=brief();else if(S.pane==='lab')body=lab();else if(S.pane==='money')body=`<h2>资金</h2>${moneyRows(true)}`;
+  else{const p=S.plans.find(x=>x.sym===S.sym);body=research(S.sym)+(p?`<h3>候选计划 · 可投入 ${f(avail())} 元</h3>${plan(p,'bare')}`:'');}
+  return `<main class="B"><nav class="list">
+  <h3>持仓</h3>${S.hold.map(h=>it('sym',h.sym,ST[h.sym].name,pc(ST[h.sym].chg),isS(h.sym))).join('')}
+  <h3>候选</h3>${S.plans.map(p=>it('sym',p.sym,ST[p.sym].name,p.ok?'<span class="tag ok">已确认</span>':f(p.amt),isS(p.sym))).join('')}
+  <h3>观察</h3>${S.watch.filter(s=>!inHP(s)).map(s=>it('sym',s,ST[s].name,pc(ST[s].chg),isS(s))).join('')||'<p class="muted pad">暂无</p>'}
+  <hr>${it('pane','market','市场简报','',S.pane==='market')}${it('pane','lab','实验','',S.pane==='lab')}${it('pane','money','资金',f(avail()),S.pane==='money')}
+  </nav><article class="card reader">${body}</article></main>`;},
+ C:()=>{const u=used(),a=avail(),seg=(c,v)=>v>0?`<i class="${c}" style="flex:${v}"></i>`:'';
+  return `<main class="C">
+  <section class="card ledger"><div class="big"><span class="dot free"></span>可投入<b>${f(a)}</b>元</div>
+  <div class="bar">${seg('res',S.reserve)}${seg('used',u)}${seg('free',a)}</div>
+  <div class="cells"><div><small>账户现金</small><b>${f(S.cash)}</b></div><div><small><span class="dot res"></span>生活费预留</small>${resv()}</div><div><small><span class="dot used"></span>计划占用</small><b>${f(u)}</b></div></div></section>
+  <section class="card"><h2>分配</h2>${S.plans.map(p=>plan(p,'row')).join('')}</section>
+  <section class="card">${research(S.sym)}</section>
+  <section class="card">${brief()}</section>
+  <section class="card">${lab()}</section>
+  <section class="card"><h2>持仓</h2>${holdings()}<h3>观察</h3><div class="chips">${chips()}</div></section></main>`;}
+};
+
+function render(){
+ document.getElementById('app').innerHTML=`<header><b>Roll</b><span>示例账户</span><span>12月1日 盘后</span></header>`+views[S.variant]();
+ document.getElementById('vl').textContent=VN[S.variant];
+ if(S.editing){const i=document.getElementById('rv');if(i){i.focus();i.select();}}
+}
+function log(action){console.debug('[roll·throwaway]',action,'variant='+S.variant,JSON.parse(JSON.stringify({...S,used:used(),avail:avail(),reserveMax:S.cash-used()})));}
+
+function readV(){const h=(location.hash.match(/variant=([abc])/i)||[])[1],q=new URLSearchParams(location.search).get('variant');const v=(h||q||'').toUpperCase();return V.includes(v)?v:'A';}
+function setURL(){try{const u=new URL(location.href);u.searchParams.set('variant',S.variant);history.replaceState(null,'',u.href);}catch(e){location.hash='variant='+S.variant;}}
+function go(d){S.variant=V[(V.indexOf(S.variant)+d+V.length)%V.length];setURL();render();log('variant');}
+
+const act={
+ sym:t=>{S.sym=t.dataset.sym;S.pane='stock';},
+ pane:t=>{S.pane=t.dataset.pane;},
+ confirm:t=>{const p=S.plans.find(x=>x.id===t.dataset.id);if(!p.ok&&avail()>=p.amt)p.ok=true;},
+ undo:t=>{S.plans.find(x=>x.id===t.dataset.id).ok=false;},
+ watch:t=>{const s=t.dataset.sym,i=S.watch.indexOf(s);i<0?S.watch.push(s):S.watch.splice(i,1);},
+ editR:()=>{S.editing=true;S.err='';},
+ cancelR:()=>{S.editing=false;S.err='';},
+ saveR:()=>{const el=document.getElementById('rv'),raw=el?el.value.trim():'',v=Number(raw),max=S.cash-used();
+  if(raw===''||!isFinite(v)||v<0)S.err='请输入金额';
+  else if(v>max)S.err=`最多 ${f(max)} 元`;
+  else{S.reserve=Math.round(v*100)/100;S.editing=false;S.err='';}},
+ prev:()=>go(-1),next:()=>go(1)
+};
+
+document.addEventListener('click',e=>{const t=e.target.closest('[data-act]');if(!t||t.disabled)return;const a=t.dataset.act;act[a](t);if(a!=='prev'&&a!=='next'){render();if(a==="sym")document.querySelector(".rh")?.scrollIntoView({block:"nearest"});log(a);}});
+document.addEventListener('keydown',e=>{
+ if(e.target.id==='rv'){if(e.key==='Enter'){act.saveR();render();log('saveR');}else if(e.key==='Escape'){act.cancelR();render();log('cancelR');}return;}
+ if(e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||e.target.closest('input,textarea,select,[contenteditable]'))return;
+ if(e.key==='ArrowLeft')go(-1);else if(e.key==='ArrowRight')go(1);
+});
+window.addEventListener('hashchange',()=>{const v=readV();if(v!==S.variant){S.variant=v;render();log('variant');}});
+
+S.variant=readV();setURL();render();log('init');
+</script>
+</body>
+</html>
