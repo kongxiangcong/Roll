@@ -232,17 +232,34 @@ class PlanLedger:
                                     replacing_session=replacing_session, replacing_symbols=replacing_symbols)
                 for row in rows]
 
-    def commitment_summary(self, book_id, *, as_of=None, known_at=None, plan_id=None):
+    def _current_plan_versions(self, book_id, session, cutoff, balances):
+        cutoff = utc_timestamp(cutoff)
+        active = {p["symbol"]: p for p in self.active(book_id, session, release_cutoff=cutoff)
+                  if p["published_at"] <= cutoff < p["valid_until"]}
+        remaining_ids = {details["plan_id"] for details, balance in balances if balance.quantity}
+        confirmed_buys = {symbol: p["plan_id"] for symbol, p in active.items()
+                          if p["plan_id"] in remaining_ids and p["action"] == "BUY"
+                          and p.get("confirmation_status") == "CONFIRMED"}
+        sells = {symbol: p["plan_id"] for symbol, p in active.items()
+                 if p["plan_id"] in remaining_ids and p["action"] == "SELL"}
+        return active, confirmed_buys | sells, confirmed_buys
+
+    def commitment_summary(self, book_id, *, as_of=None, known_at=None, plan_id=None, include_confirmed_buys=False):
         """Read current commitments and their impact on the broker's available cash."""
         as_of = utc_timestamp(as_of)
         with database(self.data_dir, write=True, db=self.db) as db:
             account = AccountLedger(self.data_dir, db=db).snapshot(book_id, as_of=as_of, known_at=known_at)
-            balances = PlanLedger(self.data_dir, db=db)._reservation_balances(book_id, as_of, known_at, plan_id=plan_id)
+            ledger = PlanLedger(self.data_dir, db=db)
+            balances = ledger._reservation_balances(book_id, as_of, known_at, plan_id=plan_id)
+            if include_confirmed_buys:
+                session = _decision_session(instant(as_of), db)
+                _, _, confirmed_buys = ledger._current_plan_versions(book_id, session, as_of, balances)
         remaining = sum((reservation.remaining for _, reservation in balances), Decimal(0))
         broker_offset = sum((reservation.broker_offset for _, reservation in balances), Decimal(0))
         budget = account.risk_budget
         net = remaining - broker_offset
         return {"book_id": book_id, "as_of": as_of, "known_at": account.known_at,
+                **({"confirmed_buys": confirmed_buys} if include_confirmed_buys else {}),
                 "account_snapshot_id": account.snapshot_id, "cash": money(account.cash),
                 "broker_available_cash": money(account.available_cash),
                 "cash_reserve": money(budget.cash_reserve) if budget else None,
@@ -789,8 +806,8 @@ def generate_plans(data_dir, *, book_id="real", as_of=None, symbols=(), snapshot
                 pinned.get(p.symbol) or (replace(p, confirmation_status="PREVIEW") if p.action == "BUY" else p).as_dict()
                 for p in plans
             ]
-        active = {p["symbol"]: p for p in ledger.active(book_id, session, release_cutoff=cutoff)
-                  if p["published_at"] <= utc_timestamp(cutoff) and p["valid_until"] > utc_timestamp(cutoff)}
+        balances = ledger._reservation_balances(book_id, cutoff, cutoff)
+        active, executable, confirmed_buys = ledger._current_plan_versions(book_id, session, cutoff, balances)
         if compare:
             for p in result_plans:
                 current = active.get(p["symbol"])
@@ -801,17 +818,11 @@ def generate_plans(data_dir, *, book_id="real", as_of=None, symbols=(), snapshot
                 if current and current.get("confirmation_status") == "CONFIRMED":
                     p["comparison"]["confirmable"] = False
                     p["comparison"]["blocking_reasons"].append("该时段已有已确认的买入计划")
-        remaining_ids = {details["plan_id"] for details, balance in
-                         ledger._reservation_balances(book_id, cutoff, cutoff) if balance.quantity}
         return {
             "tradeoff": _tradeoff(result_plans), "book_id": book_id, "as_of": utc_timestamp(data.as_of), "session": session, "snapshot_id": data.snapshot_id,
             "account_snapshot_id": account.snapshot_id,
-            "current_executable_versions": {symbol: p["plan_id"] for symbol, p in active.items()
-                                            if p["plan_id"] in remaining_ids and (p["action"] == "SELL" or
-                                            p["action"] == "BUY" and p.get("confirmation_status") == "CONFIRMED")},
-            "confirmed_buys": {symbol: p["plan_id"] for symbol, p in active.items()
-                               if p["plan_id"] in remaining_ids and p["action"] == "BUY"
-                               and p.get("confirmation_status") == "CONFIRMED"},
+            "current_executable_versions": executable,
+            "confirmed_buys": confirmed_buys,
             **({"confirmed": confirmed} if chosen else {}),
             "plans": result_plans,
         }

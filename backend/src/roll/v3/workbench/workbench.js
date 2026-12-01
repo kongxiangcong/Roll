@@ -748,12 +748,13 @@ async function renderDecision() {
       notify: showToast, budgetAccount: account }));
     return;
   }
-  const [watchlist, plans, reviews, strategies, followups] = await Promise.all([
+  const [watchlist, plans, reviews, strategies, followups, overview] = await Promise.all([
     api("/api/watchlist"),
     api("/api/plans", { params: { book_id: state.bookId } }),
     api("/api/reviews", { params: { book_id: state.bookId } }),
     api(`/api/strategies/${encodeURIComponent(state.symbol)}`),
     api(`/api/research/${encodeURIComponent(state.symbol)}/followups`, { params: { mode: state.bookId === "real" ? "live" : "rehearsal" } }).catch(() => []),
+    api("/api/overview", { params: { book_id: bookId, include_watchlist: false } }),
   ]);
 
   if (state.view !== "decision" || location.hash !== hash || state.bookId !== bookId) return;
@@ -858,6 +859,7 @@ async function renderDecision() {
     el("div", { class: "view-bar" }, symbolBar(watchlist, "decision")),
     el("div", { class: "grid-split" }, planCard, reviewCard),
     decisionFlow({ api, book: bookId, simulated: isSimulatedBook(bookId), symbol: state.symbol, watchlist, notify: showToast,
+                   initialConfirmedBuys: overview.confirmed_buys,
                    registrationId: latestReview?.actual_book_id === bookId ? latestReview.registration_id : null }),
     ...(watchlist.some(item => item.symbol === state.symbol)
       ? [subjectivePlanPanel({ api, book: bookId, symbol: state.symbol, strategies })] : []),

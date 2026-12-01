@@ -93,10 +93,43 @@ def test_rehearsal_plan_reserves_cash_until_released_in_browser(tmp_path, clock)
         assert Decimal(reserved.removeprefix("¥").replace(",", "")) < 2200
         page.reload()
         expect(funds).to_have_text(reserved)
+        comparisons = []
+        page.on("request", lambda req: comparisons.append(req.url) if req.url.endswith("/plans/compare") else None)
         page.goto("http://roll.test/#decision/" + SYMBOL)
-        page.get_by_role("button", name="独立试算").click()
-        page.get_by_role("button", name="撤销计划", exact=True).click()
+        expect(page.get_by_text(SYMBOL + " · 已确认", exact=True)).to_be_visible()
+        with page.expect_response(lambda res: res.url.endswith("/account/m0a-example/release")) as release:
+            page.get_by_role("button", name="撤销计划", exact=True).click()
+        assert release.value.status == 200
         expect(page.get_by_role("status").filter(has_text="已撤销计划")).to_be_visible()
+        expect(page.get_by_role("button", name="撤销计划", exact=True)).to_have_count(0)
+        assert comparisons == []
         page.get_by_role("link", name="首页").click()
         expect(funds).to_have_text("¥2,200")
         assert api.get("/api/plans", params={"book_id": "real"}).json() == []
+
+
+def test_overview_and_comparison_list_only_current_confirmed_buys(tmp_path, clock):
+    from test_v3_workbench_decision_flow import admit
+
+    admit(tmp_path)
+    with TestClient(create_app(tmp_path)) as api:
+        request = {"book_id": "real", "symbols": [SYMBOL]}
+        confirmed = api.post("/api/plans/confirm", json={**request, "confirm_symbols": [SYMBOL]})
+        confirmed.raise_for_status()
+        plan_id = confirmed.json()["confirmed"][0]["plan_id"]
+
+        def check(expected):
+            overview = api.get("/api/overview", params={"include_watchlist": False})
+            assert overview.json()["confirmed_buys"] == expected
+            assert api.post("/api/plans/compare", json=request).json()["confirmed_buys"] == expected
+
+        check({SYMBOL: plan_id})
+        assert api.get("/api/overview", params={"book_id": "m0a-example"}).json()["confirmed_buys"] == {}
+        clock[0] = "2026-11-30T16:00:00+08:00"
+        check({})
+        clock[0] = DECISION
+        api.post("/api/account/real/orders", json={"plan_id": plan_id, "order_id": "broker-order",
+                 "event_id": "pending", "status": "pending", "effective_at": DECISION}).raise_for_status()
+        api.post("/api/account/real/release", json={"plan_id": plan_id, "event_id": "undo",
+                                                    "effective_at": DECISION}).raise_for_status()
+        check({})
