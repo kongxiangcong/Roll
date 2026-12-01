@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from hashlib import sha256
 import json
 
-from roll.market.calendar import LAST_NOTICE_DAY, SSE_HISTORICAL_HOLIDAYS
+from roll.market.calendar import LAST_NOTICE_DAY, SSE_HISTORICAL_HOLIDAYS, extended_sessions
 from roll.v3.account import AccountLedger
 from roll.v3.market import utc_timestamp
 from roll.v3.review import DecisionLedger
@@ -46,11 +46,13 @@ def _audit(data_dir, book_id, start, end, clock, db):
         by_date[record["decision_date"]].append(record)
     if start is None:
         start = date.fromisoformat(records[0]["decision_date"]) if records else end
-    coverage = start >= _FIRST_NOTICE_DAY and end <= LAST_NOTICE_DAY
+    extension = extended_sessions(db)
+    known_through = max(LAST_NOTICE_DAY, date.fromisoformat(max(extension)) if extension else LAST_NOTICE_DAY)
+    coverage = start >= _FIRST_NOTICE_DAY and end <= known_through
 
     days = []
     streak = 0
-    for day in sessions(max(start, _FIRST_NOTICE_DAY).isoformat(), min(end, LAST_NOTICE_DAY).isoformat()):
+    for day in sessions(max(start, _FIRST_NOTICE_DAY).isoformat(), min(end, known_through).isoformat(), extension):
         registrations = by_date[day]
         live = next((record for record in registrations if record["mode"] == "live"), None)
         excluded = [
@@ -68,7 +70,7 @@ def _audit(data_dir, book_id, start, end, clock, db):
         "milestone": "M0b", "book_id": book_id, "as_of": utc_timestamp(clock),
         "status": "ready" if ready else "pending", "required_sessions": REQUIRED_SESSIONS,
         "consecutive_live_sessions": streak,
-        "calendar_known_through": LAST_NOTICE_DAY.isoformat(), "calendar_coverage_complete": coverage,
+        "calendar_known_through": known_through.isoformat(), "calendar_coverage_complete": coverage,
         "missing_live_dates": [entry["decision_date"] for entry in days if entry["registration_id"] is None],
         "window": candidate, "sessions": days,
     }
@@ -165,10 +167,10 @@ def _candidate(days):
     }
 
 
-def audit(data_dir, *, book_id="real", start=None, end=None, strategy_version=None):
+def audit(data_dir, *, book_id="real", start=None, end=None, strategy_version=None, as_of=None):
     with database(data_dir) as db:
         db.execute("BEGIN")
-        clock = instant()
+        clock = instant(as_of)
         report = _audit(data_dir, book_id, start, end, clock, db)
         days = report["sessions"]
         report["blocking_issues"] = [item for day in days for item in day.get("blocking_issues", [])]
@@ -196,6 +198,8 @@ def _next_action(report, clock):
     if not report["calendar_coverage_complete"]:
         return "verify_exchange_calendar"
     if clock.date().isoformat() in report["missing_live_dates"]:
+        if clock.date().isoformat() >= report["calendar_known_through"]:
+            return "verify_exchange_calendar"
         return "review register"
     if report["status"] == "ready" and not report["signoff_id"]:
         return "forward-window signoff"
@@ -261,7 +265,7 @@ def strategy_evidence(data_dir, signoff_id, *, version, symbols, minimum, as_of,
     dates = [record["decision_date"] for record in records]
     ids = [record["registration_id"] for record in records]
     shadow_books = {record["shadow_book_id"] for record in records}
-    if (len(records) < minimum or dates != list(sessions(window["start"], window["end"]))
+    if (len(records) < minimum or dates != list(sessions(window["start"], window["end"], extended_sessions(db)))
             or ids != window["registration_ids"] or len(shadow_books) != 1):
         raise ValueError(f"前向复核须有至少 {minimum} 个连续且已签收的真实前向交易日")
     required_symbols = set(symbols)

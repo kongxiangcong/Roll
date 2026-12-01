@@ -147,6 +147,8 @@ invalidation_triggers:
     with workbench_browser(create_app(tmp_path, research_provider=available_prices)) as (page, client):
         page.goto("http://roll.test/#decision/" + SYMBOL)
         page.get_by_role("button", name="冻结登记").click()
+        page.get_by_role("button", name="预览整本账登记").click()
+        page.get_by_role("button", name="确认整本账冻结登记").click()
         expect(page.locator("#toast")).to_contain_text("已冻结并登记")
         registration, = client.get("/api/reviews").json()
         page.goto("http://roll.test/#decision/" + SYMBOL + "/review/" + registration["registration_id"])

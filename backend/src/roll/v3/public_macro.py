@@ -432,9 +432,14 @@ def collect_macro(request, *, client, clock, data_dir, commit=None):
                 expected = list(statistical_months(*window))
                 completed = [r["period_date"] for r in history]
                 previous = request.get("covered_periods", {}).get(key, [])
+                cutoff = instant(request["as_of"])
+                visible = {r["period_date"] for r in history
+                           if instant(r["available_at"]) <= cutoff or (
+                               request.get("purpose") == "RECONSTRUCTED_RESEARCH"
+                               and r.get("assumed_available_at") and instant(r["assumed_available_at"]) <= cutoff)}
                 pending = [waiting[key][0]] if key in waiting else []
                 receipts.append(source_receipt(url, key, window, expected, previous, completed,
-                                               [f for f in failures if key in f["series"]], pending))
+                                               [f for f in failures if key in f["series"]], pending, visible=visible))
         for key, (_, window) in waiting.items():
             if not any(key in f["series"] for f in failures):
                 failed.discard(key)

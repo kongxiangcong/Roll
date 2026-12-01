@@ -53,11 +53,21 @@ LAST_NOTICE_DAY = date(2026, 12, 31)
 
 
 def extended_sessions(db):
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='market_inputs'").fetchone():
-        return frozenset()
-    return frozenset(r[0] for r in db.execute(
-        "SELECT trade_date FROM market_inputs WHERE series='calendar' AND symbol='CN' AND trade_date>?",
-        (LAST_NOTICE_DAY.isoformat(),)))
+    tables = {r[0] for r in db.execute(
+        "SELECT name FROM sqlite_master WHERE name IN ('market_inputs', 'observation')")}
+    dates = set()
+    if 'market_inputs' in tables:
+        dates.update(r[0] for r in db.execute(
+            "SELECT trade_date FROM market_inputs WHERE series='calendar' AND symbol='CN' AND trade_date>?",
+            (LAST_NOTICE_DAY.isoformat(),)))
+    if 'observation' in tables:
+        dates.update(r[0] for r in db.execute("""
+            SELECT trade_date FROM observation
+            WHERE series='calendar' AND symbol='CN' AND trade_date>? AND source_ref <> ''
+              AND available_evidence <> '' AND quality='usable' AND NOT withdrawn AND NOT reconstruction_only
+              AND NOT EXISTS (SELECT 1 FROM observation newer WHERE newer.supersedes_seq=observation.seq)
+        """, (LAST_NOTICE_DAY.isoformat(),)))
+    return frozenset(dates)
 
 
 def latest_session(db, cutoff_day):

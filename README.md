@@ -78,6 +78,13 @@ roll market etf disclosures import backend/tests/fixtures/etf_disclosures_510300
 
 ## 前向复盘
 
+在「交易与复盘」展开「前向准备与待办」，核对所选账本的基线、预算、观察标的和策略版本。点击「冻结登记」后，预览整本账并确认当日登记。需要开盘撮合时，在原登记中导入次日及时取得的开盘证据，再结算影子账户。到期事项链接回各自的原登记，便于补齐实际回报和收盘估值。
+
+上线前先在隔离数据目录恢复一份 SQLite 备份，并用 `roll plan --plan-id ID` 重读冻结计划。真实账本首日同步、登记后，在下一交易日核对开收盘证据、实际回报以及影子现金和持仓的承接。该次运行可作为真实连续窗口的起点。
+
+内置交易日历覆盖至 2026 年底。交易所公布新年度安排后，可用 `roll market import` 导入官方核对后的全部开市日。每条记录使用 `series: calendar`、`symbol: CN`、开市日 `trade_date` 和官方公告的 `source_ref`，并保留来源、`received_at`、`available_at` 及 `available_evidence`。请从内置覆盖结束后的第一个开市日连续导入到需要核查的最后一个开市日。未核实的下一交易日会阻断登记。
+
+
 交互选择完成后，使用 `roll review register --confirmed-only --symbol 600362.SH --symbol 600150.SH` 登记本次候选。真实前向登记会沿用当时有效的已确认买入版本；两股都没选时，其买入机会保持待确认，资金预留为零。影子账户按其自身规则运行。确认后又出现修订版本时，用 `roll review outcome <登记编号> <股票> filled --plan-id <下单依据的计划编号>` 随成交回报明确关联版本。
 
 盘后用 `roll review register` 在同一次登记中冻结正式方案和独立影子方案。可用 `--strategy-version VERSION --price-only` 指定已冻结的量价候选供影子账户运行。用 `roll review settle REGISTRATION_ID` 结算已到期的影子方案，随后用 `roll review show REGISTRATION_ID` 对照原计划、模拟结果及实际执行。

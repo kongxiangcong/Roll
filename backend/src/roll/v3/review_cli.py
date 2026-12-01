@@ -4,9 +4,9 @@ from decimal import Decimal
 import json
 import sys
 
-from roll.market.calendar import LAST_NOTICE_DAY
+from roll.market.calendar import LAST_NOTICE_DAY, extended_sessions
 from roll.v3.review import DecisionLedger, FINDING_CATEGORIES, MODES, OUTCOMES
-from roll.v3.storage import instant, sessions
+from roll.v3.storage import database, instant, sessions
 
 
 def register_review_commands(commands):
@@ -69,7 +69,7 @@ def register_review_commands(commands):
 
 def _register(args, data_dir):
     return DecisionLedger(data_dir).register(
-        book_id=args.book_id, as_of=args.as_of, symbols=args.symbol or (), strategy_versions=args.strategy_version or (),
+        book_id=args.book_id, as_of=args.as_of, symbols=args.symbol or (), strategy_versions=args.strategy_version,
         price_only=args.price_only, snapshot_id=args.snapshot_id, mode=args.mode, now=args.now, confirmed_only=args.confirmed_only,
     )
 
@@ -92,9 +92,11 @@ def _list(args, data_dir):
     live = {record["decision_date"] for record in records if record["mode"] == "live"}
     today = clock.date().isoformat()
     requested_end = min(args.end, today) if args.end else today
-    calendar_end = LAST_NOTICE_DAY.isoformat()
+    with database(data_dir) as db:
+        extension = extended_sessions(db)
+    calendar_end = max(max(extension, default=""), LAST_NOTICE_DAY.isoformat())
     gaps = [
-        day for day in sessions(args.start, min(requested_end, calendar_end))
+        day for day in sessions(args.start, min(requested_end, calendar_end), extension)
         if day not in live and (day < today or clock.hour >= 15)
     ] if args.start else []
     return {

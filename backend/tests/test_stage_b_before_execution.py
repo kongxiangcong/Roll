@@ -40,6 +40,8 @@ def test_return_to_original_announcement_publish_verify_and_recheck(tmp_path, cl
             return api.get("/api/research/" + SYMBOL + "/dossiers").json()
         page.goto("http://roll.test/#decision/" + SYMBOL)
         button("冻结登记").click()
+        page.get_by_role("button", name="预览整本账登记").click()
+        page.get_by_role("button", name="确认整本账冻结登记").click()
         expect(page.locator("#toast")).to_contain_text("已冻结并登记")
         review, = api.get("/api/reviews").json()
         rid = review["registration_id"]
@@ -159,6 +161,8 @@ def test_announcement_hard_condition_blocks_an_otherwise_confirmable_addition(tm
     with workbench_browser(create_app(tmp_path)) as (page, api):
         page.goto("http://roll.test/#decision/" + SYMBOL)
         page.get_by_role("button", name="冻结登记").click()
+        page.get_by_role("button", name="预览整本账登记").click()
+        page.get_by_role("button", name="确认整本账冻结登记").click()
         expect(page.locator("#toast")).to_contain_text("已冻结并登记")
         review, = api.get("/api/reviews").json()
         plan = review["plans"][0]["real_plan"]
@@ -175,3 +179,38 @@ def test_announcement_hard_condition_blocks_an_otherwise_confirmable_addition(tm
         blocked, = api.get("/api/plans").json()
         assert (blocked["action"], blocked["current_quantity"], blocked["quantity"]) == ("WATCH", 100, 0)
         assert "新增存货减值已核实？" in blocked["comparison"]["blocking_reasons"]
+
+
+def test_forward_registration_shows_account_wide_scope_and_freezes_selected_versions(tmp_path, clock):
+    from roll.v3.account import AccountLedger, PositionLot
+    from roll.v3.strategy import StrategyRegistry
+
+    copper, bank = "600362.SH", "600036.SH"
+    ledger = AccountLedger(tmp_path)
+    ledger.initialize("real", cash=2200, effective_at=clock[0], known_at=clock[0],
+                      lots=[PositionLot(symbol, symbol, 100, known_sellable=100) for symbol in (copper, bank)])
+    registry = StrategyRegistry(tmp_path)
+    bank_version = registry.freeze_default(symbol=bank, frozen_at=clock[0])["strategy"]["version"]
+    registry.freeze_default(symbol=copper, frozen_at=clock[0])
+    copper_version = registry.freeze_default(symbol=copper, frozen_at=clock[0],
+                                              fast=5, slow=30)["strategy"]["version"]
+    with workbench_browser(create_app(tmp_path)) as (page, api):
+        api.post("/api/watchlist", json={"symbol": bank}).raise_for_status()
+        earliest = "http://roll.test/#decision/"
+        for symbol in (bank, copper):
+            page.goto("about:blank")
+            page.goto(earliest + symbol)
+            page.get_by_role("button", name="冻结登记", exact=True).click()
+            expect(page.get_by_label(copper + " 影子策略版本")).to_be_visible()
+            expect(page.get_by_label(bank + " 影子策略版本")).to_be_visible()
+        page.get_by_label(copper + " 影子策略版本").select_option(copper_version)
+        page.get_by_label(bank + " 影子策略版本").select_option(bank_version)
+        page.get_by_role("button", name="预览整本账登记").click()
+        page.get_by_role("button", name="确认整本账冻结登记").click()
+        expect(page.locator("#toast")).to_contain_text("已冻结并登记")
+        record, = api.get("/api/reviews").json()
+        assert set(record["strategy_versions"]) == {copper_version, bank_version}
+        assert {plan["symbol"] for plan in record["plans"]} == {copper, bank}
+        page.get_by_role("button", name="冻结登记", exact=True).click()
+        expect(page.get_by_text("已登记 " + clock[0][:10], exact=False)).to_be_visible()
+        assert len(api.get("/api/reviews").json()) == 1

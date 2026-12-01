@@ -9,7 +9,7 @@ import re
 from sqlite3 import Connection
 from uuid import uuid4
 
-from roll.market.calendar import is_session
+from roll.market.calendar import extended_sessions, is_session
 from roll.market.rules import next_trading_day
 from roll.v3.account import AccountLedger
 from roll.v3.commitments import SCHEMA as COMMITMENT_SCHEMA, money, project_reservation
@@ -78,9 +78,9 @@ class PlanLedger:
     def adjust_cash_reserve(self, book_id, symbol, budget_id, cash_reserve, now, **terms):
         """Append a budget and recheck this book's candidates against their frozen quotes."""
         cutoff = instant(now)
-        session = _decision_session(cutoff)
         symbol = symbol.strip().upper()
         with database(self.data_dir, db=self.db, write=True) as db:
+            session = _decision_session(cutoff, db)
             accounts = AccountLedger(self.data_dir, db=db)
             budget = accounts.snapshot(book_id, as_of=cutoff).risk_budget
             if not budget or budget.budget_id != budget_id:
@@ -465,7 +465,8 @@ def _daily_status(rows, dates):
 def _load_inputs(data_dir, snapshot, symbols, registry, day, session, cutoff, rules, db, *, market_cutoff):
     snapshot_id = snapshot["snapshot_id"]
     begin = max(date.fromisoformat(day) - timedelta(days=40), date(2013, 1, 1)).isoformat()
-    regime_dates = list(sessions(begin, day))[-21:]
+    extension = snapshot.get("calendar_extension") or extended_sessions(db)
+    regime_dates = list(sessions(begin, day, extension))[-21:]
     industries = {symbol: industry_at(data_dir, snapshot_id, symbol, day, market_cutoff, db) for symbol in symbols}
     scope = set(symbols) | ({DEFAULT_BENCHMARK} | set(industries.values())) - {None}
     observations = {
@@ -488,7 +489,7 @@ def _load_inputs(data_dir, snapshot, symbols, registry, day, session, cutoff, ru
         window = regime_dates
         if data_date and data_date != day:
             start = max(date(2013, 1, 1), date.fromisoformat(data_date) - timedelta(days=45))
-            window = list(sessions(start.isoformat(), data_date))[-21:]
+            window = list(sessions(start.isoformat(), data_date, extension))[-21:]
         traded_closes = {r["trade_date"]: _observed_price(r["payload"].get("close")) for r in rows
                          if r["payload"].get("trading_status") == "trading"}
         changes = [abs(traded_closes[b] / traded_closes[a] - 1) for a, b in zip(window, window[1:])
@@ -571,9 +572,11 @@ def _tradeoff(plans):
     return tradeoff
 
 
-def _decision_session(cutoff):
+def _decision_session(cutoff, db):
     day = cutoff.date()
-    return (day if is_session(day) and cutoff < session_time(day, 15) else next_trading_day(day)).isoformat()
+    extension = extended_sessions(db)
+    return (day if is_session(day, extension) and cutoff < session_time(day, 15)
+            else next_trading_day(day, extension)).isoformat()
 
 
 def preview_terms(data_dir, book_id, symbol, as_of, *, proposed_subjective, proposed_dossier=None, db=None):
@@ -625,7 +628,7 @@ def generate_plans(data_dir, *, book_id="real", as_of=None, symbols=(), snapshot
     with database(data_dir, write=True, db=db) as connection:
         cutoff = instant(account_known_at or as_of)
         day = cutoff.date()
-        session = _decision_session(cutoff)
+        session = _decision_session(cutoff, connection)
         if not inputs.simulated and market_mode != LIVE_RUN:
             raise ValueError("真实账户计划须使用保留实际取得时间的 LIVE_RUN 数据快照")
         accounts = AccountLedger(data_dir, db=connection)
@@ -778,8 +781,10 @@ def generate_plans(data_dir, *, book_id="real", as_of=None, symbols=(), snapshot
             by_symbol = {p["symbol"]: p for p in stored} | pinned
             result_plans = [by_symbol[p.symbol] for p in plans]
         else:
-            result_plans = [(replace(p, confirmation_status="PREVIEW") if p.action == "BUY" else p).as_dict()
-                            for p in plans]
+            result_plans = [
+                pinned.get(p.symbol) or (replace(p, confirmation_status="PREVIEW") if p.action == "BUY" else p).as_dict()
+                for p in plans
+            ]
         active = {p["symbol"]: p for p in ledger.active(book_id, session, release_cutoff=cutoff)
                   if p["published_at"] <= utc_timestamp(cutoff) and p["valid_until"] > utc_timestamp(cutoff)}
         if compare:
@@ -810,7 +815,7 @@ def recalculate_candidates(data_dir, db, book_id, effective_at, known_at, reason
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='comparison_session'").fetchone():
         return
     clock = instant(known_at)
-    session = _decision_session(clock)
+    session = _decision_session(clock, db)
     row = db.execute("""SELECT context FROM comparison_session WHERE book_id=? AND session<=?
                         ORDER BY session DESC LIMIT 1""", (book_id, session)).fetchone()
     if row:

@@ -25,6 +25,8 @@ def test_fill_opens_order_time_terms_after_late_publication(tmp_path, clock):
         page.set_default_timeout(5000)
         page.goto(f"http://roll.test/#decision/{SYMBOL}")
         page.get_by_role("button", name="冻结登记").click()
+        page.get_by_role("button", name="预览整本账登记").click()
+        page.get_by_role("button", name="确认整本账冻结登记").click()
         expect(page.locator("#toast")).to_contain_text("已冻结并登记")
         expect(page.get_by_role("button", name="结算影子")).to_be_visible()
         registration, = client.get("/api/reviews").json()
@@ -52,8 +54,9 @@ def test_fill_opens_order_time_terms_after_late_publication(tmp_path, clock):
                                  ("发生时间", clock[0]), ("实际股数", str(original["quantity"])),
                                  ("成交价", "11")]:
                 page.get_by_label(label, exact=True).fill(value)
-            page.get_by_role("button", name="保存账户事实").click()
-            expect(page.locator("#toast")).to_contain_text("已登记")
+            with page.expect_response(lambda reply: reply.request.method == "POST" and reply.url.endswith("/fills")) as saved:
+                page.get_by_role("button", name="保存账户事实").click()
+            assert saved.value.ok, saved.value.text()
             fill, = client.get(review_url).json()["plans"][0]["actual"]["fills"]
             assert fill["plan_id"] == original["plan_id"]
             assert not client.get(f"/api/announcements/{SYMBOL}").json()[0]["result_id"]

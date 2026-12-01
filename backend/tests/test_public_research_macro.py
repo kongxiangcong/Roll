@@ -486,3 +486,25 @@ def test_one_directory_page_per_run_recovers_after_saved_next_link_disappears(tm
         result = research(tmp_path, archive, now)
     assert pages == ["index.html", "index.html", "new.html"]
     assert {r["period_date"] for r in result["public_input"]["observations"]} == {"2025-04-30"}
+
+
+def test_cpi_receipt_distinguishes_saved_article_from_visible_period(tmp_path):
+    from roll.v3.public_macro import CPI, collect_macro
+
+    def upstream(request):
+        path = request.url.path
+        if path.endswith("/index.html"):
+            return httpx.Response(200, text='<a href="oct.html">2025年10月份居民消费价格同比上涨</a>')
+        if path.endswith("/oct.html"):
+            return httpx.Response(200, text='<meta name="PubDate" content="2025-11-09">全国居民消费价格同比上涨0.2%。')
+        return httpx.Response(404)
+
+    for minute, status, pending in [(4, "not_yet_published", ["2025-10-31"]), (5, "obtained", [])]:
+        cutoff = f"2025-11-09T15:{minute:02}:00+08:00"
+        with httpx.Client(transport=httpx.MockTransport(upstream)) as client:
+            batch = collect_macro(dict(as_of=cutoff, scope=[dict(series=CPI, start="2025-10-01", end="2025-10-31")]),
+                                  client=client, clock=lambda: cutoff, data_dir=tmp_path)
+        receipt, = batch["source_receipts"]
+        assert receipt["committed_periods"] == ["2025-10-31"]
+        assert receipt["status"] == status and receipt["pending_periods"] == pending
+        assert receipt["covered_periods"] == ([] if pending else ["2025-10-31"])

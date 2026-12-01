@@ -7,7 +7,7 @@ from hashlib import sha256
 from uuid import uuid4
 import json
 
-from roll.market.calendar import is_session
+from roll.market.calendar import extended_sessions, is_session
 from roll.v3.account import AccountLedger
 from roll.v3.decision import execution_intent
 from roll.v3.decision_controls import open_condition
@@ -105,14 +105,14 @@ class DecisionLedger:
     def __init__(self, data_dir):
         self.data_dir = data_dir
 
-    def register(self, *, book_id="real", as_of=None, symbols=(), strategy_versions=(), mode="live",
+    def register(self, *, book_id="real", as_of=None, symbols=(), strategy_versions=None, mode="live",
                  price_only=None, snapshot_id=None, now=None, confirmed_only=False):
         clock = _clock(mode, now)
         cutoff = instant(as_of) if as_of is not None else clock
         day = cutoff.date()
         if book_id.startswith("review:"):
             raise ValueError("请使用原始账户登记复盘")
-        if not is_session(day) or not session_time(day, 15) <= cutoff <= clock:
+        if not session_time(day, 15) <= cutoff <= clock:
             raise ValueError("请使用交易日收盘后、当前时点以前的裁决时间")
         if mode == "reconstructed" and day >= clock.date():
             raise ValueError("历史重建需要已过去的交易日")
@@ -123,6 +123,8 @@ class DecisionLedger:
         shadow_book = f"review:shadow:{partition}"
         actual_book = f"review:rehearsal:{partition}" if mode == "rehearsal" else book_id
         with database(self.data_dir, write=True) as db:
+            if not is_session(day, extended_sessions(db)):
+                raise ValueError("请使用已核实的交易日登记复盘")
             ensure_schema(db, _SCHEMA)
             cached = self._registration(db, registration_id)
             if cached is not None:
@@ -146,7 +148,9 @@ class DecisionLedger:
             selected = {symbol.upper() for symbol in symbols or prior_symbols}
             if not symbols:
                 selected.update(s for s, state in tracking_states(db).items() if state["mode"] == "plan")
-            versions = sorted(set(strategy_versions or (last["strategy_versions"] if last else ())))
+            if strategy_versions is None:
+                strategy_versions = last["strategy_versions"] if last else ()
+            versions = sorted(set(strategy_versions))
             if price_only is None:
                 price_only = last.get("shadow_price_only", False) if last else False
             for version in versions:
@@ -405,7 +409,8 @@ class DecisionLedger:
                     quote = OpeningQuote.from_payload(
                         symbol, session, evidence["payload"], observation_seq=evidence["seq"],
                     ) if evidence else None
-                    execution = execute(intent, quote, account, ExecutionRules(**plan["execution_parameters"]))
+                    execution = execute(intent, quote, account, ExecutionRules(**plan["execution_parameters"]),
+                                        session=session)
                     result = execution.as_dict()
                     if execution.fill:
                         ledger.record_fill(

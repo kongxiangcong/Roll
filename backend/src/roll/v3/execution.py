@@ -195,9 +195,9 @@ def sellable_order_quantity(symbol, session, quantity, lots, rules=ExecutionRule
 
 
 def execute(intent: ExecutionIntent, opening: OpeningQuote | None, account: AccountSnapshot,
-            rules: ExecutionRules = ExecutionRules()) -> ExecutionResult:
+            rules: ExecutionRules = ExecutionRules(), *, session=None) -> ExecutionResult:
     """Evaluate one intent on its next exchange session, returning the projected account."""
-    session = execution_session(intent)
+    session = date.fromisoformat(str(session)) if session else execution_session(intent)
     day = str(session)
     effective_at = session_time(session, 9, 30)
 

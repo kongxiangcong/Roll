@@ -175,7 +175,9 @@ def prepare_snapshot(data_dir, *, as_of, use_mode, scope, source_priority=DEFAUL
         rules = ETF_SELECTION_RULES
     with database(data_dir, db=db) as connection:
         ensure_schema(connection, _SCHEMA)
+        extension = sorted(extended_sessions(connection))
         return {
+            **({'calendar_extension': extension} if extension else {}),
             'as_of': utc_timestamp(as_of), 'max_seq': _waterline(connection), 'use_mode': use_mode,
             'scope': normalized, 'selection_rules_version': rules,
             'source_priority': list(dict.fromkeys(source_priority)),

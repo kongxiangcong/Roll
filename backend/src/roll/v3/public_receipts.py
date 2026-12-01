@@ -1,8 +1,8 @@
 """Coverage and remaining holes in one source acquisition window."""
 
 
-def source_receipt(source, series, window, expected, cached, completed, failures, pending):
-    covered = (set(cached) | set(completed)) & set(expected)
+def source_receipt(source, series, window, expected, cached, completed, failures, pending, *, visible=None):
+    covered = (set(cached) | set(completed if visible is None else visible)) & set(expected)
     remaining = set(expected) - covered
     waiting = set(pending) & remaining
     if not remaining and not failures:

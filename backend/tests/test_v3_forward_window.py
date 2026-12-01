@@ -316,3 +316,79 @@ def test_audit_requires_a_baseline_visible_today(tmp_path, trading_clock):
     with pytest.raises(ValueError) as exc:
         run(("review", "register"), data_dir=tmp_path)
     assert report["blocking_issues"][0]["reason"] == str(exc.value)
+
+
+def test_import_opening_evidence_uses_registered_session_and_rejects_late_data(tmp_path, trading_clock):
+    from fastapi.testclient import TestClient
+    from roll.v3.web import create_app
+
+    trading_clock("2026-10-08")
+    registered = run(("review", "register"), data_dir=tmp_path)
+    opening = "2026-10-09T09:30:00+08:00"
+    with TestClient(create_app(tmp_path, clock=lambda: opening)) as client:
+        url = f"/api/reviews/{registered['registration_id']}/opening-evidence"
+        evidence = dict(symbol="600362.SH", trading_status="trading", open="10", pre_close="9.9",
+                        received_at=opening, available_at=opening, available_evidence="开盘报文时间",
+                        source="exchange", source_ref="fixture#open")
+        assert client.post(url, json={**evidence, "pre_close": None}).status_code == 400
+        assert client.post(url, json={**evidence, "received_at": "2026-10-09T15:05:00+08:00"}).status_code == 400
+        added = client.post(url, json=evidence)
+        assert added.is_success, added.text
+        assert added.json()["appended"] == 1
+        assert client.post(url, json=evidence).json()["appended"] == 0
+        suspended = client.post(url, json={**evidence, "trading_status": "suspended", "open": None,
+                                           "pre_close": None, "source_ref": "fixture#suspended"})
+        assert suspended.is_success, suspended.text
+    trading_clock("2026-10-09")
+    settled = run(("review", "settle", registered["registration_id"]), data_dir=tmp_path)
+    assert settled["plans"][0]["shadow"]["opening_evidence_status"] == "AVAILABLE"
+
+
+def test_verified_calendar_extension_drives_registration_settlement_and_audit(tmp_path, trading_clock):
+    from roll.v3.market import append_observations
+    from roll.v3.storage import sessions
+
+    append_observations(tmp_path, [dict(
+        series="calendar", symbol="CN", trade_date=day, source="exchange-fixture",
+        source_ref="fixture#calendar", available_evidence="固定测试交易日历",
+        received_at="2026-12-30T15:00:00+08:00", available_at="2026-12-30T15:00:00+08:00",
+    ) for day in ("2027-01-04", "2027-01-05")])
+    for day in list(sessions("2026-12-01", "2026-12-31"))[-19:]:
+        trading_clock(day)
+        first = run(("review", "register"), data_dir=tmp_path)
+    assert first["session"] == "2027-01-04"
+    trading_clock("2027-01-04")
+    second = run(("review", "register"), data_dir=tmp_path)
+    assert second["session"] == "2027-01-05"
+    settled = run(("review", "show", first["registration_id"]), data_dir=tmp_path)
+    assert settled["plans"][0]["shadow"]["session"] == "2027-01-04"
+    audit = window(tmp_path, "audit")
+    assert audit["consecutive_live_sessions"] == 20
+    assert audit["calendar_coverage_complete"]
+    assert window(tmp_path, "signoff")["window"]["pending_target_session"] == "2027-01-05"
+    trading_clock("2027-01-06")
+    assert not window(tmp_path, "audit")["calendar_coverage_complete"]
+
+
+def test_workbench_readiness_is_cutoff_aware_and_does_not_register(tmp_path, trading_clock):
+    from fastapi.testclient import TestClient
+    from roll.v3.account import AccountLedger
+    from roll.v3.web import create_app
+
+    ledger = AccountLedger(tmp_path)
+    future = "2026-10-09T15:00:00+08:00"
+    ledger.initialize("future", cash=1000, effective_at=future, known_at=future)
+    ledger.initialize("simulation", cash=1000, effective_at=future, known_at=future, simulated=True)
+    clock = ["2026-10-08T16:00:00+08:00"]
+    with TestClient(create_app(tmp_path, clock=lambda: clock[0])) as client:
+        for book in ("missing", "future"):
+            readiness = client.get("/api/forward-window", params={"book_id": book}).json()
+            assert readiness["book_id"] == book and readiness["account"] is None
+            assert readiness["next_action"] == "confirm_real_account_baseline"
+        clock[0] = "2026-10-09T16:00:00+08:00"
+        readiness = client.get("/api/forward-window", params={"book_id": "future"}).json()
+        assert readiness["account"]["cash"] == "1000"
+        assert readiness["next_action"] == "review register"
+        rehearsal = client.get("/api/forward-window", params={"book_id": "simulation"}).json()
+        assert rehearsal["account"] is None
+        assert client.get("/api/reviews", params={"book_id": "future"}).json() == []

@@ -1,3 +1,4 @@
+import { actualOutcomeForm, forwardPanel, openingEvidenceForm } from "./forward-review.js";
 import { subjectivePlanPanel } from "./subjective-plan.js";
 import { trackingControls } from "./strategy-tracking.js";
 import { cashBreakdown } from "./account-budget.js";
@@ -641,6 +642,19 @@ async function renderRegisteredPlan(id, symbol, bookId) {
         state.selectedTaskId = result.task_id; go("lab", symbol, "research");
       } }, "新研究结果待查看 · " + result.draft_version));
     }
+    if (review.mode === "live") body.append(openingEvidenceForm(api, review, symbol));
+    if (review.mode && review.mode !== "reconstructed") {
+      body.append(el("button", { class: "btn btn-sm", type: "button", onclick: async () => {
+        try {
+          await api(`/api/reviews/${encodeURIComponent(id)}/settle`, { method: "POST", body: {} });
+          showToast("影子结算已更新");
+          await render();
+        } catch (err) { showToast(err.message, true); }
+      } }, "结算此登记的影子账户"));
+    }
+    if (review.mode && review.mode !== "reconstructed") {
+      body.append(actualOutcomeForm(api, id, symbol, showToast, render));
+    }
     if (review.mode && review.mode !== "reconstructed") body.append(decisionFlow({
       api, book: review.actual_book_id, symbol, watchlist: [], notify: showToast, registrationId: id }));
   } catch (err) {
@@ -679,12 +693,7 @@ async function renderDecision() {
   const planBody = el("div", {}, createPlanBody(activePlan));
 
 
-  const strategyOpts = strategies.filter(s => s.simulation_eligible).map(s => s.strategy.version);
-  const modeSel = el("select", {},
-    el("option", { value: "live" }, "真实前向"),
-    el("option", { value: "rehearsal" }, "演练"),
-  );
-  if (state.bookId !== "real") modeSel.value = "rehearsal";
+  const forward = forwardPanel({ api, bookId, symbol: state.symbol, notify: showToast, refresh: render });
 
   const planCard = el("section", { class: "card stack" },
     el("div", { class: "card-head" },
@@ -703,24 +712,8 @@ async function renderDecision() {
             } catch (err) { showToast(err.message, true); }
           },
         }, "预览裁决"),
-        modeSel,
-        el("button", {
-          type: "button", class: "btn btn-primary btn-sm",
-          onclick: async () => {
-            try {
-              await api("/api/reviews", {
-                method: "POST",
-                body: {
-                  book_id: state.bookId, symbols: [state.symbol],
-                  mode: modeSel.value,
-                  strategy_versions: strategyOpts.length ? [strategyOpts[0]] : [],
-                },
-              });
-              showToast("已冻结并登记盘后计划");
-              render();
-            } catch (err) { showToast(err.message, true); }
-          },
-        }, "冻结登记"),
+        el("button", { type: "button", class: "btn btn-primary btn-sm",
+          onclick: () => forward.open() }, "冻结登记"),
       ),
     ),
     planBody,
@@ -742,13 +735,6 @@ async function renderDecision() {
   );
 
   // Right Card: Execution & Review + Followup Launch
-  const outcomeStatus = el("select", {},
-    el("option", { value: "confirmed" }, "已确认"),
-    el("option", { value: "not_executed" }, "未执行"),
-    el("option", { value: "rejected" }, "已拒绝"),
-  );
-  const outcomeReason = el("input", { placeholder: "说明（未执行/拒绝必填）" });
-
   const reviewCard = el("section", { class: "card stack" },
     el("div", { class: "card-head" },
       el("span", { class: "card-title" }, "执行与复盘"),
@@ -771,26 +757,7 @@ async function renderDecision() {
       kpi("影子模拟", reviewEntry.shadow ? label(reviewEntry.shadow.status) : "待结算", label(reviewEntry.shadow_plan.action)),
       kpi("实际执行", label(reviewEntry.actual.status)),
     ) : el("div", { class: "empty-state" }, "暂无复盘记录"),
-    latestReview && reviewEntry ? el("form", {
-      class: "form-grid",
-      onsubmit: async e => {
-        e.preventDefault();
-        try {
-          await api(`/api/reviews/${encodeURIComponent(latestReview.registration_id)}/outcomes`, {
-            method: "POST",
-            body: { symbol: state.symbol, status: outcomeStatus.value, reason: outcomeReason.value.trim() || null },
-          });
-          showToast("已记录实际结果");
-          render();
-        } catch (err) { showToast(err.message, true); }
-      },
-    },
-      el("div", { class: "field-row" },
-        el("div", { class: "field" }, el("label", {}, "执行状态"), outcomeStatus),
-        el("div", { class: "field" }, el("label", {}, "执行备注"), outcomeReason),
-      ),
-      el("div", { class: "actions" }, el("button", { type: "submit", class: "btn btn-sm" }, "保存结果")),
-    ) : null,
+    latestReview && reviewEntry ? actualOutcomeForm(api, latestReview.registration_id, state.symbol, showToast, render) : null,
     followups.length ? el("div", { class: "strip" },
       el("div", { class: "strip-label" }, "待跟进线索"),
       el("div", { class: "stack" }, followups.map(f => el("div", { class: "task-item" },
@@ -817,6 +784,7 @@ async function renderDecision() {
 
   app.replaceChildren(
     el("div", { class: "view-bar" }, symbolBar(watchlist, "decision")),
+    forward.root,
     el("div", { class: "grid-split" }, planCard, reviewCard),
     ...(watchlist.some(item => item.symbol === state.symbol)
       ? [subjectivePlanPanel({ api, book: bookId, symbol: state.symbol, strategies })] : []),
