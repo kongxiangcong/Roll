@@ -8,7 +8,7 @@ const labels = { question: "普通疑问", entry_condition: "入场硬条件", u
 const show = value => value == null ? "未知" : String(value);
 const ratio = value => value == null ? "未知" : (100 * Number(value)).toFixed(2) + "%";
 
-export function decisionFlow({ api, book, symbol, watchlist, notify, registrationId, budgetAccount }) {
+export function decisionFlow({ api, book, simulated = false, symbol, watchlist, notify, registrationId, budgetAccount }) {
   const body = el("div", { class: "stack" });
   const status = el("div", { role: "status" });
   const input = el("input", { "aria-label": "比较标的", value: [...new Set([symbol, ...watchlist.map(s => s.symbol)])].join(" ") });
@@ -17,7 +17,7 @@ export function decisionFlow({ api, book, symbol, watchlist, notify, registratio
     type: "button", class: "btn btn-sm", disabled,
     onclick: async () => { try { await fn(); } catch (err) { notify(err.message, true); } },
   }, title);
-  const request = () => ({ book_id: book, symbols: input.value.trim().split(/[，,\s]+/).filter(Boolean) });
+  const request = () => ({ book_id: book, simulated, symbols: input.value.trim().split(/[，,\s]+/).filter(Boolean) });
 
   function draw(result) {
     const rows = el("tbody", {});

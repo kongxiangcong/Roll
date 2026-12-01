@@ -354,6 +354,13 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
     def index():
         return FileResponse(ASSETS / "index.html")
 
+    @app.get("/api/books")
+    def books():
+        choices = {book_id: {"book_id": book_id, "simulated": simulated, "initialized": False}
+                   for book_id, simulated in (("real", False), ("m0a-example", True))}
+        choices.update((book["book_id"], book) for book in accounts.list_books())
+        return list(choices.values())
+
     @app.get("/api/overview")
     def overview(book_id: str = "real", as_of: str | None = None, include_watchlist: bool = True):
         return build_overview(data_dir, book_id=book_id, as_of=as_of, include_watchlist=include_watchlist)

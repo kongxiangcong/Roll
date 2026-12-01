@@ -510,14 +510,29 @@ class AccountLedger:
             payload["receivables"] = [asdict(item) for item in receivables]
         return self._record(book_id, "baseline", "BASELINE", effective_at, known_at, source, None, payload)
 
-    def require_role(self, book_id, *, simulated):
+    def list_books(self) -> list[dict]:
+        with self._connection() as db:
+            rows = db.execute(
+                """SELECT book_id, source, payload FROM trade_log
+                   WHERE kind = 'BASELINE' AND book_id NOT LIKE 'review:%'
+                   ORDER BY CASE book_id WHEN 'real' THEN 0 WHEN 'm0a-example' THEN 1 ELSE 2 END, book_id"""
+            )
+            return [{"book_id": row["book_id"], "initialized": True,
+                     "simulated": _baseline_role(row["book_id"], row["source"], json.loads(row["payload"]))}
+                    for row in rows]
+
+    def baseline_role(self, book_id) -> bool | None:
         with self._connection() as db:
             row = db.execute(
                 "SELECT source, payload FROM trade_log WHERE book_id = ? AND event_id = 'baseline'", (book_id,),
             ).fetchone()
-        if row is None:
+        return _baseline_role(book_id, row["source"], json.loads(row["payload"])) if row else None
+
+    def require_role(self, book_id, *, simulated):
+        role = self.baseline_role(book_id)
+        if role is None:
             raise ValueError(f"账本 {book_id} 没有已知基线")
-        if _baseline_role(book_id, row["source"], json.loads(row["payload"])) != simulated:
+        if role != simulated:
             if simulated:
                 raise ValueError("模拟写入需要使用独立的模拟账本")
             raise ValueError("真实操作需要使用真实账本")
