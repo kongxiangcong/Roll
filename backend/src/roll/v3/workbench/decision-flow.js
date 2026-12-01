@@ -1,3 +1,4 @@
+import { planRequest } from "./book.js";
 import { ruleCandidates } from "./strategy-tracking.js";
 import { cashBreakdown, cashEventForm, drawdownBreakdown, personalBudgetFields } from "./account-budget.js";
 import { announcementReceipts } from "./announcement-receipts.js";
@@ -17,7 +18,7 @@ export function decisionFlow({ api, book, simulated = false, symbol, watchlist, 
     type: "button", class: "btn btn-sm", disabled,
     onclick: async () => { try { await fn(); } catch (err) { notify(err.message, true); } },
   }, title);
-  const request = () => ({ book_id: book, simulated, symbols: input.value.trim().split(/[，,\s]+/).filter(Boolean) });
+  const request = () => planRequest(book, simulated, input.value.trim().split(/[，,\s]+/).filter(Boolean));
 
   function renderConfirmedBuys(confirmedBuys, onRelease) {
     return Object.entries(confirmedBuys || {}).map(([code, planId]) => {

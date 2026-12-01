@@ -19,6 +19,8 @@ def test_registered_and_current_plan_navigation():
         dict(name="江西铜业", symbol=symbol, registration_id="record", label="待结算影子", kind="settle")
     ])
     responses = {
+        "/api/books": [{"book_id": "real", "simulated": False, "initialized": False},
+                       {"book_id": book, "simulated": True, "initialized": True}],
         "/api/research/results": {"layers": {}, "followups": [], "followup_attempts": [], "history": []},
         "/api/overview": overview, "/api/reviews/record": registration, "/api/plans": [current],
         "/api/reviews": [], f"/api/announcements/{symbol}": [], "/api/watchlist": [], f"/api/strategies/{symbol}": [],
