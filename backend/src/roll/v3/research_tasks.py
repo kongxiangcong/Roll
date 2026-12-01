@@ -443,6 +443,10 @@ def list_tasks(data_dir, *, symbol=None, kind=None):
                 "latest_attempt": latest,
                 "attempts": attempts,
             }
+            if task_kind == "dossier":
+                draft_version = latest.get("draft_version") if latest else None
+                entry["awaiting_publication"] = bool(draft_version and not ResearchDossiers(data_dir).version(
+                    manifest["symbol"], draft_version, db=db))
             if task_kind == "scenario":
                 entry.update({key: manifest[key] for key in ("scenario_id", "target_id", "target_type", "thread_kind")})
             if task_kind == "development_experiment":

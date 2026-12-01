@@ -54,7 +54,12 @@ def test_discover_research_preview_upgrade(workbench, tmp_path):
         effective_start="2026-11-26", effective_end="2026-12-01"))])
     page.goto("http://roll.test/#market/industry")
     page.get_by_role("button", name="加入观察池并了解这只股票").click()
-    page.get_by_role("button", name="新建档案任务", exact=True).click()
+    summary = page.get_by_text("高级 · 旧版档案任务与原始 Markdown 草稿", exact=True)
+    pw.expect(summary).to_be_visible()
+    create = page.get_by_role("button", name="新建档案任务", exact=True)
+    pw.expect(create).to_be_hidden()
+    summary.click()
+    create.click()
     pw.expect(page.locator(".task-q").first).to_contain_text("初步了解")
     page.get_by_placeholder("研究问题（初研可留空）").fill("深研行业相对表现")
     page.get_by_role("button", name="发起深研", exact=True).click()
@@ -64,6 +69,20 @@ def test_discover_research_preview_upgrade(workbench, tmp_path):
     page.get_by_role("button", name="预览并关联方案跟踪").click()
     pw.expect(page.get_by_role("button", name="退回观察")).to_be_visible()
     assert api.get("/api/watchlist").json()[0]["tracking_mode"] == "plan"
+
+
+def test_legacy_draft_opens_until_published(workbench, tmp_path):
+    page, api = workbench
+    admit(tmp_path)
+    api.post("/api/research/tasks", json={"symbol": SYMBOL, "basis": "stock-close"}).raise_for_status()
+    url = "http://roll.test/#lab/" + SYMBOL + "/research"
+    page.goto(url)
+    page.get_by_placeholder("确认人").fill("档案研究员", timeout=10000)
+    page.get_by_role("button", name="确认发布", exact=True).click()
+    pw.expect(page).to_have_url("http://roll.test/#decision/" + SYMBOL)
+    page.goto(url)
+    pw.expect(page.get_by_text("高级 · 旧版档案任务与原始 Markdown 草稿", exact=True)).to_be_visible()
+    pw.expect(page.get_by_role("button", name="新建档案任务")).to_be_hidden()
 
 
 def test_followup_levels_persist_after_attempts(workbench, tmp_path):

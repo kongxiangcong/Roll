@@ -173,7 +173,7 @@ export async function renderIndustryView({ tradeDate, themeState, api }) {
           el("button", { class: "btn btn-sm", onclick: async e => {
             try {
               await api("/api/watchlist", { method: "POST", body: { symbol } });
-              location.hash = "#lab/" + symbol + "/research";
+              location.hash = "#lab/" + encodeURIComponent(symbol) + "/research";
             } catch (err) { e.target.textContent = err.message; }
           } }, "加入观察池并了解这只股票"))),
         !selected.members?.length ? el("span", { class: "muted" }, "本地缺少当日行业成分依据") : null));

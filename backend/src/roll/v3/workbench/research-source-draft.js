@@ -43,7 +43,7 @@ function dossierEditor(base, changed) {
   return { element, read };
 }
 
-export function sourceDraft(api, symbol, sourceId, book = "real") {
+export function sourceDraft(api, symbol, sourceId, book = "real", onPublished) {
   const editor = el("section", { class: "stack" });
   const message = el("p", { role: "status" });
   const open = button("据此起草/更新交易档案约束", edit);
@@ -144,11 +144,18 @@ export function sourceDraft(api, symbol, sourceId, book = "real") {
         for (const [group, label, name] of [["dossier", "确认人", "确认发布"], ["subjective", "预案确认人", "确认预案生效"]]) {
           const receipt = view.receipts[group];
           if (receipt) approvals.append(el("p", {}, `${group === "dossier" ? "档案发布" : "预案确认"}回执 · ${receipt.version} · ${receipt.confirmed_by} · 前版 ${receipt.previous_version || "首版"} · 来源 ${receipt.source_result_id}`));
+          if (receipt && group === "dossier" && onPublished) {
+            approvals.append(el("a", { href: "#decision/" + encodeURIComponent(symbol) }, "前往交易页重核"));
+          }
           if (!view.reviews[group] || edited.has(group)) continue;
           const reviewer = el("input", {});
           const accept = button(name, async () => {
-            await mutate(() => call("/confirm", "POST", { group, review: view.reviews[group], baseline: view.baseline,
-              confirmed_by: reviewer.value.trim() }), group === "dossier" ? "已发布新版本研究档案" : "已确认主观预案", group);
+            await mutate(async () => {
+              const result = await call("/confirm", "POST", { group, review: view.reviews[group],
+                baseline: view.baseline, confirmed_by: reviewer.value.trim() });
+              if (group === "dossier") onPublished?.();
+              return result;
+            }, group === "dossier" ? "已发布新版本研究档案" : "已确认主观预案", group);
             if (live()) open.hidden = false;
           });
           approvals.append(field(label, reviewer), accept, button(group === "dossier" ? "放弃档案草稿" : "放弃预案草稿", () => discard(group)));
