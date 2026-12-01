@@ -13,6 +13,7 @@ from roll.v3.storage import SHANGHAI, database, instant, session_time
 
 
 CENT = Decimal("0.01")
+DEFAULT_BOOK_ROLES = {"real": False, "m0a-example": True}
 
 
 def _timestamp(value: str | datetime) -> str:

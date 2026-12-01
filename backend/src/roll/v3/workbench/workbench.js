@@ -1,3 +1,4 @@
+import { bookLabel, planRequest } from "./book.js";
 import { actualOutcomeForm, forwardPanel, openingEvidenceForm } from "./forward-review.js";
 import { subjectivePlanPanel } from "./subjective-plan.js";
 import { trackingControls } from "./strategy-tracking.js";
@@ -216,11 +217,7 @@ function isSimulatedBook(bookId) {
 
 async function loadBooks() {
   state.books = await api("/api/books");
-  bookSelect.replaceChildren(...state.books.map(({ book_id, simulated }) => {
-    const title = book_id === "real" ? "实盘账本" : book_id === "m0a-example" ? "演练账本"
-      : book_id + (simulated ? "（模拟）" : "（实盘）");
-    return el("option", { value: book_id }, title);
-  }));
+  bookSelect.replaceChildren(...state.books.map(book => el("option", { value: book.book_id }, bookLabel(book))));
   const saved = sessionStorage.getItem("roll:bookId");
   state.bookId = state.books.some(book => book.book_id === saved) ? saved : "real";
   bookSelect.value = state.bookId;
@@ -230,6 +227,8 @@ async function loadBooks() {
 bookSelect.addEventListener("change", () => {
   overviewReturn = null;
   drawerBackdrop.hidden = true;
+  drawerBody.replaceChildren();
+  app.replaceChildren(el("div", { class: "card empty-state", role: "status" }, "正在读取账本…"));
   state.bookId = bookSelect.value;
   sessionStorage.setItem("roll:bookId", state.bookId);
   render();
@@ -739,12 +738,14 @@ async function renderRegisteredPlan(id, symbol, bookId) {
 async function renderDecision() {
   const hash = location.hash;
   const bookId = state.bookId;
+  const simulated = isSimulatedBook(bookId);
+  const reviewMode = simulated ? "rehearsal" : "live";
   const [, , source, id] = hash.slice(1).split("/");
   if (source === "review") return renderRegisteredPlan(decodeURIComponent(id || ""), state.symbol, bookId);
   if (source === "budget") {
     const account = await api("/api/account", { params: { book_id: bookId } });
     if (location.hash !== hash || state.bookId !== bookId) return;
-    app.replaceChildren(decisionFlow({ api, book: bookId, simulated: isSimulatedBook(bookId), symbol: state.symbol, watchlist: [],
+    app.replaceChildren(decisionFlow({ api, book: bookId, simulated, symbol: state.symbol, watchlist: [],
       notify: showToast, budgetAccount: account }));
     return;
   }
@@ -753,7 +754,7 @@ async function renderDecision() {
     api("/api/plans", { params: { book_id: state.bookId } }),
     api("/api/reviews", { params: { book_id: state.bookId } }),
     api(`/api/strategies/${encodeURIComponent(state.symbol)}`),
-    api(`/api/research/${encodeURIComponent(state.symbol)}/followups`, { params: { mode: state.bookId === "real" ? "live" : "rehearsal" } }).catch(() => []),
+    api(`/api/research/${encodeURIComponent(state.symbol)}/followups`, { params: { mode: reviewMode } }).catch(() => []),
     api("/api/overview", { params: { book_id: bookId, include_watchlist: false } }),
   ]);
 
@@ -766,7 +767,7 @@ async function renderDecision() {
   const planBody = el("div", {}, createPlanBody(activePlan));
 
 
-  const forward = forwardPanel({ api, bookId, symbol: state.symbol, notify: showToast, refresh: render });
+  const forward = forwardPanel({ api, bookId, reviewMode, symbol: state.symbol, notify: showToast, refresh: render });
 
   const planCard = el("section", { class: "card stack" },
     el("div", { class: "card-head" },
@@ -777,7 +778,7 @@ async function renderDecision() {
           onclick: async () => {
             try {
               const res = await api("/api/plans/preview", {
-                method: "POST", body: { book_id: bookId, simulated: isSimulatedBook(bookId), symbols: [state.symbol] },
+                method: "POST", body: planRequest(bookId, simulated, [state.symbol]),
               });
               const selected = res.plans?.find(p => p.symbol === state.symbol);
               if (selected) planBody.replaceChildren(createPlanBody(selected));
@@ -804,7 +805,7 @@ async function renderDecision() {
         form.scrollIntoView({ block: "nearest" });
       } }, "手动退出规划")) : null,
     accountEntry(api, bookId, state.symbol, showToast, activePlan || {}),
-    trackingControls({ api, watchlist, book: bookId, simulated: isSimulatedBook(bookId), symbol: state.symbol, strategies, refresh: render, notify: showToast }),
+    trackingControls({ api, watchlist, book: bookId, simulated, symbol: state.symbol, strategies, refresh: render, notify: showToast }),
   );
 
   // Right Card: Execution & Review + Followup Launch
@@ -858,7 +859,7 @@ async function renderDecision() {
   app.replaceChildren(
     el("div", { class: "view-bar" }, symbolBar(watchlist, "decision")),
     el("div", { class: "grid-split" }, planCard, reviewCard),
-    decisionFlow({ api, book: bookId, simulated: isSimulatedBook(bookId), symbol: state.symbol, watchlist, notify: showToast,
+    decisionFlow({ api, book: bookId, simulated, symbol: state.symbol, watchlist, notify: showToast,
                    initialConfirmedBuys: overview.confirmed_buys,
                    registrationId: latestReview?.actual_book_id === bookId ? latestReview.registration_id : null }),
     ...(watchlist.some(item => item.symbol === state.symbol)
@@ -921,7 +922,7 @@ async function renderLab() {
   const sameReader = existing?.dataset.route === hash && existing.dataset.book === bookId && existing.dataset.symbol === symbol;
   const reader = state.labTab === "research" &&
     (sameReader ? existing : stockCard(api, symbol, null, bookId, refreshPublishedDossier));
-  if (reader && sameReader && app.querySelector(".legacy-research-tools")?.open) {
+  if (reader && sameReader && app.querySelector(".legacy-research-tools[open]:not([data-auto-open])")) {
     content.querySelector(".legacy-research-tools").open = true;
   }
   async function refreshPublishedDossier() {
@@ -1095,7 +1096,7 @@ async function buildResearchTab(dossier, tasks) {
 
   const open = tasks.some(t => t.awaiting_publication || ["pending", "running", "cancelling"].includes(t.latest_attempt?.status));
   return el("div", { class: "stack" }, thesisCard(dossier),
-    el("details", { class: "card legacy-research-tools", open },
+    el("details", { class: "card legacy-research-tools", open, "data-auto-open": open },
       el("summary", {}, "高级 · 旧版档案任务与原始 Markdown 草稿"),
       el("div", { class: "grid-split" }, taskListCard, el("div", { class: "stack" }, newTaskCard, draftCard)),
     ),
@@ -1262,9 +1263,8 @@ async function buildExperimentTab(devTasks, strategies, experiments) {
 async function render() {
   const hash = location.hash;
   parseHash();
-  if (overviewReturn && state.view === "overview") {
-    state.bookId = bookSelect.value = overviewReturn.bookId;
-  } else if (!hash.startsWith("#decision/") || hash.split("/")[2] !== "review") {
+  const bookId = state.bookId;
+  if (state.view !== "overview" && (!hash.startsWith("#decision/") || hash.split("/")[2] !== "review")) {
     overviewReturn = null;
   }
   if (displayedMarketTheme && (state.view !== "market" || displayedMarketTheme !== state.market.theme)) {
@@ -1278,7 +1278,7 @@ async function render() {
     else if (state.view === "decision") await renderDecision();
     else await renderLab();
   } catch (err) {
-    if (hash === location.hash) app.replaceChildren(el("div", { class: "card empty-state" }, err.message));
+    if (hash === location.hash && bookId === state.bookId) app.replaceChildren(el("div", { class: "card empty-state" }, err.message));
   }
 }
 

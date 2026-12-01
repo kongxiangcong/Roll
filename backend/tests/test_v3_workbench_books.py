@@ -133,3 +133,86 @@ def test_overview_and_comparison_list_only_current_confirmed_buys(tmp_path, cloc
         api.post("/api/account/real/release", json={"plan_id": plan_id, "event_id": "undo",
                                                     "effective_at": DECISION}).raise_for_status()
         check({})
+
+
+def test_overview_after_calendar_coverage(tmp_path):
+    AccountLedger(tmp_path).initialize("real", cash="5000", effective_at=DECISION, known_at=DECISION)
+    with TestClient(create_app(tmp_path)) as api:
+        overview = api.get("/api/overview", params={"as_of": "2027-01-05T16:00:00+08:00"})
+        overview.raise_for_status()
+        assert overview.json()["account_summary"]["cash"] == 5000
+        assert overview.json()["confirmed_buys"] == {}
+
+
+def test_overview_keeps_the_confirmation_visible_at_the_requested_time(tmp_path, clock):
+    from test_v3_workbench_decision_flow import admit
+
+    admit(tmp_path)
+    with TestClient(create_app(tmp_path)) as api:
+        request = {"symbols": [SYMBOL], "confirm_symbols": [SYMBOL]}
+        first, = api.post("/api/plans/confirm", json=request).json()["confirmed"]
+        clock[0] = "2026-11-27T16:02:00+08:00"
+        api.post("/api/account/real/release", json={"plan_id": first["plan_id"], "event_id": "undo",
+                                                     "effective_at": clock[0]}).raise_for_status()
+        clock[0] = "2026-11-27T16:03:00+08:00"
+        second, = api.post("/api/plans/confirm", json=request).json()["confirmed"]
+        assert second["plan_id"] != first["plan_id"]
+        for cutoff, expected in [(DECISION, {SYMBOL: first["plan_id"]}), ("2026-11-27T16:02:00+08:00", {}),
+                                 (clock[0], {SYMBOL: second["plan_id"]})]:
+            assert api.get("/api/overview", params={"as_of": cutoff}).json()["confirmed_buys"] == expected
+
+
+def test_first_budget_adjustment_rechecks_the_simulated_book(tmp_path, clock):
+    _seed_trend(tmp_path, "paper")
+    with TestClient(create_app(tmp_path)) as api:
+        response = api.post("/api/account/paper/cash-reserve",
+                            json={"symbol": SYMBOL, "budget_id": "fixture-budget", "cash_reserve": "500"})
+        assert response.is_success, response.text
+        plan, = response.json()["decision"]["plans"]
+        assert plan["book_id"] == "paper" and plan["simulated"]
+
+
+def test_switching_books_retires_the_previous_confirmation_while_loading(tmp_path, clock):
+    from datetime import datetime
+    from playwright.sync_api import expect
+    from test_v3_workbench_decision_flow import admit
+    from workbench_browser import workbench_browser
+
+    admit(tmp_path)
+    with workbench_browser(create_app(tmp_path)) as (page, api):
+        page.clock.set_fixed_time(datetime.fromisoformat(DECISION))
+        plan, = api.post("/api/plans/confirm", json={"symbols": [SYMBOL], "confirm_symbols": [SYMBOL]}).json()["confirmed"]
+        page.goto("http://roll.test/#decision/" + SYMBOL)
+        release = page.get_by_role("button", name="撤销计划", exact=True)
+        expect(release).to_be_visible()
+        pending = []
+        page.route("**/api/overview?book_id=m0a-example*", lambda route: pending.append(route))
+        page.locator("#book-select").select_option("m0a-example")
+        try:
+            # Attempt the old action while the newly selected account is still loading.
+            if release.is_visible():
+                release.click()
+                expect(page.get_by_role("status").filter(has_text="已撤销计划")).to_be_visible()
+            expect(release).to_have_count(0)
+            assert api.get("/api/overview").json()["confirmed_buys"] == {SYMBOL: plan["plan_id"]}
+        finally:
+            for route in pending:
+                route.fallback()
+
+
+def test_real_baseline_drives_followups_and_forward_mode_for_named_book(tmp_path, clock):
+    from playwright.sync_api import expect
+    from workbench_browser import workbench_browser
+
+    book = "m0a-example"
+    AccountLedger(tmp_path).initialize(book, cash="5000", effective_at=DECISION, known_at=DECISION, simulated=False)
+    with workbench_browser(create_app(tmp_path)) as (page, _):
+        page.goto("http://roll.test/#decision/" + SYMBOL)
+        selector = page.locator("#book-select")
+        expect(page.get_by_role("button", name="盘后登记")).to_be_visible()
+        with page.expect_request(lambda req: "/followups?" in req.url) as followups:
+            selector.select_option(book)
+        assert "mode=live" in followups.value.url
+        expect(selector.locator("option:checked")).to_have_text("m0a-example（实盘）")
+        page.get_by_role("button", name="盘后登记").click()
+        expect(page.get_by_label("登记模式", exact=True)).to_have_value("live")

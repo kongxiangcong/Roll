@@ -149,6 +149,7 @@ def project_reservation(plan, events, fills, *, as_of, replacing_session, replac
         "expires_at": plan["expires_at"], "max_amount": money(cap.amount), "order_quantity": cap.quantity,
         "confirmed_fill_amount": money(confirmed.amount), "confirmed_fill_quantity": confirmed.quantity,
         "remaining_amount": money(amount), "remaining_quantity": quantity, "broker_frozen_offset": money(offset),
+        "local_remaining_quantity": ordinary.quantity,
         "released": released, "condition": condition, "orders": order_details,
     }
     return details, reservation

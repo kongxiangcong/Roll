@@ -1,3 +1,4 @@
+import { planRequest } from "./book.js";
 import { el } from "./market-view.js";
 import { reasonLabel } from "./plan-revision.js";
 
@@ -20,7 +21,7 @@ export function trackingControls({ api, watchlist, book, simulated = false, symb
       let version;
       if (mode === "plan") {
         version = choose.value;
-        const { plans } = await api("/api/plans/compare", { method: "POST", body: { book_id: book, simulated, symbols: [symbol] } });
+        const { plans } = await api("/api/plans/compare", { method: "POST", body: planRequest(book, simulated, [symbol]) });
         const plan = plans.find(item => item.symbol === symbol);
         const candidate = plan.candidates.find(item => item.strategy_version === version);
         if (!candidate || candidate.simulation_only) throw Error("尚无适用且已准入的预案");
