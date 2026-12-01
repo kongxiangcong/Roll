@@ -437,7 +437,7 @@ def build_overview(data_dir, *, book_id="real", as_of=None, include_watchlist=Tr
     role = AccountLedger(data_dir).baseline_role(book_id)
     account_summary["simulated"] = role if role is not None else book_id == "m0a-example"
     if account:
-        summary = PlanLedger(data_dir).commitment_summary(book_id, as_of=cutoff)
+        summary = PlanLedger(data_dir).commitment_summary(book_id, as_of=cutoff, include_confirmed_buys=True)
         account_summary.update({field: summary[field] for field in (
             "cash_available_to_allocate", "remaining_commitment", "broker_frozen_offset", "net_commitment",
             "unpaid_outflows", "reserve_total", "scheduled_outflows", "cash_contributions")})
@@ -504,6 +504,7 @@ def build_overview(data_dir, *, book_id="real", as_of=None, include_watchlist=Tr
             "broad_etf_flow": None,
         },
         "account_summary": account_summary,
+        "confirmed_buys": summary["confirmed_buys"] if account else {},
         "watchlist": watchlist_rows,
         "review_todos": todos[:4],
         "risk_exits": [t for t in targets if t["status"] == "pending"],
