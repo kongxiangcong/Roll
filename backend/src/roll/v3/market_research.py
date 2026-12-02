@@ -369,6 +369,24 @@ def _import_industry(args, data_dir):
 
 
 def _sync_industry(args, data_dir):
+    if args.level_one:
+        from roll.v3.etf_sources import BROWSER
+        from roll.v3.industry_sources import collect_industry, shenwan_mounts
+        from roll.v3.storage import instant, timestamp
+        now = instant()
+        last = now.date() - timedelta(days=now.time() < time(15, 5))
+        request = dict(as_of=timestamp(now), industry_window=(args.start, args.end or last.isoformat()))
+        appended = 0
+
+        def persist(rows, *, native):
+            nonlocal appended
+            appended += append_observations(data_dir, rows)["appended"]
+
+        with httpx.Client(mounts=shenwan_mounts(ca_file=args.ca_file), headers={"User-Agent": BROWSER},
+                          timeout=20, follow_redirects=False) as client:
+            result = collect_industry(request, client=client, clock=instant, data_dir=data_dir, commit=persist)
+        return dict(requested_window=request["industry_window"], appended=appended,
+                    source_receipts=result["source_receipts"])
     try:
         trend, membership = fetch_shenwan(args.ca_file)
     except httpx.HTTPError as error:
@@ -401,5 +419,6 @@ def register_market_research(research_subparsers):
     sync = research_subparsers.add_parser('sync-industry', help='同步申万工业金属原始日线与江西铜业归属')
     sync.add_argument('--start', default=DEFAULT_START)
     sync.add_argument('--end')
+    sync.add_argument('--level-one', action='store_true', help='补齐指定区间的申万一级行业和沪深300同期行情')
     sync.add_argument('--ca-file', help='采用指定证书文件验证申万的 HTTPS 证书链')
     sync.set_defaults(handler=_sync_industry)

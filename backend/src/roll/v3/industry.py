@@ -201,6 +201,7 @@ def build_industry_report(data_dir, *, trade_date=None, as_of=None):
                     memberships[membership.get("index_symbol")].add(stock)
         observations = _visible_bars(db, symbols, sessions, cutoff)
     benchmark = _daily_bars(sessions, observations[BENCHMARK_SYMBOL])
+    result["trend_dates"] = list(benchmark)
     result["benchmark"]["bar"] = benchmark[day]
     grouped = defaultdict(list)
     for identity in identities:

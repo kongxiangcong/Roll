@@ -21,11 +21,16 @@ uv run --project backend --locked roll serve
 ```sh
 roll market sync 600362.SH 000300.SH 512400.SH --start 2020-01-02
 roll research sync-industry --start 2020-01-02
+roll research sync-industry --level-one --start 2025-12-01 --end 2025-12-31
 roll market import config/research/600362.SH/dividends.json
 roll market import config/research/600362.SH/2026q3-cashflow-observation.json
 ```
 
 扶摇同步读取环境变量 `FUYAO_API_KEY`。可用 `ROLL_ENV_FILE` 指向本机配置文件。沪深 300 的扶摇缺口走公共指数补源，512400.SH 同步公共原价。已有行情日期默认复用本地版本，`--refresh` 用来采集来源修订。申万行业归属优先采用 `TUSHARE_TOKEN` 可取得的历史区间。统一同步按申万一级行业名录采集全部行业，自 2021-12-13 起逐交易日补库。来源回执列出缺少收盘和仅有部分行情字段的日期。配置 `INVESTODAY_API_KEY` 后，统一同步还会按供应商申万行业名录的指数代码映射补采完整日线。当前成分的归属依据为来源计入日期至采集日。直连申万官网时使用系统 HTTPS 信任库并补充该站所需的 GeoTrust 中间证书。如果缺少签发链，可从可信渠道取得含所需中间 CA 的 PEM 文件，将其路径设为 `ROLL_SHENWAN_CA_FILE` 后重试。统一同步、个股研究及来源核验共用这项配置；申万采集命令也可用 `--ca-file` 指定 CA 文件。
+
+使用 `--level-one` 可按区间补齐申万一级行业和沪深 300 行情，自动纳入计算首日涨跌所需的上一交易日。历史区间按实际取得时间入库。采集回执反映本次检查和取得的资料；指定历史截止时点的报告仍按当时可见版本读取。回执列出基准尚缺的交易日，以及各行业缺收盘或仅有部分字段的日期。工作台「市场 → 行业」可查看所选日期的有价数、可比数，展开行业详情的窗口缺项可见具体日期和补库命令。
+
+行业表的量额使用亿股、亿元。Investoday 的股、元除以一亿；申万 `trend` 日行情沿用原数值。两源对账样本为基础化工 801030.SI 在 2025-12-01、2026-11-26 的历史行情，两天的成交量与成交额比例均为一亿。未经核实的接口单位在单元格内保留来源口径及原值。
 
 用 `roll market freeze` 指定证券、区间、序列和用途，输出快照标识。以 `roll research export 600362.SH --snapshot ID` 获取冻结的多周期指标与覆盖。三种用途分别支持严格历史时点、显式假设下的历史重建，以及包含实际取得时间约束的日常运行。已冻结输出可离线读取。
 

@@ -22,6 +22,8 @@ def test_global_provider_retries_interior_holes_and_preserves_other_industries(t
     cross_sections = []
 
     def publisher(req):
+        if req.url.host == "proxy.finance.qq.com":
+            return httpx.Response(503)
         code = req.url.params.get("swindexcode")
         path = req.url.path
         if path.endswith("/current/"):
@@ -106,6 +108,8 @@ def test_authorized_gap_fill_uses_vendor_index_mapping_and_exact_date(tmp_path, 
     codes = [str(801000 + i) for i in range(31)]
 
     def respond(req):
+        if req.url.host == "proxy.finance.qq.com":
+            return httpx.Response(503)
         path = req.url.path
         if req.url.host == "data-api.investoday.net":
             assert req.headers["apiKey"] == "test-key"
@@ -137,3 +141,133 @@ def test_authorized_gap_fill_uses_vendor_index_mapping_and_exact_date(tmp_path, 
     assert "test-key" not in str(batch)
     repeat = provider(request)
     assert append_observations(tmp_path, repeat["native_observations"])["appended"] == 0
+
+
+def test_historical_window_fills_benchmark_with_prior_close_and_reuses_bars(tmp_path, monkeypatch):
+    from roll.v3.industry import build_industry_report
+
+    monkeypatch.setenv("FUYAO_API_KEY", "fixture")
+    monkeypatch.delenv("INVESTODAY_API_KEY", raising=False)
+    cutoff = "2026-12-02T12:00:00+08:00"
+    dates = ["2025-11-28", "2025-12-01"]
+    codes = [str(801000 + i) for i in range(31)]
+    benchmark_requests = []
+
+    def source(req):
+        path = req.url.path
+        if req.url.host == "fuyao.aicubes.cn":
+            benchmark_requests.append("fuyao")
+            return httpx.Response(503)
+        if req.url.host == "proxy.finance.qq.com":
+            benchmark_requests.append("tencent")
+            bars = [[d, "100", close, "105", "98", "10", "", "", "80"]
+                    for d, close in zip(dates, ["100", "102"])]
+            return httpx.Response(200, json={"data": {"sh000300": {"day": bars}}})
+        if path.endswith("/current/"):
+            data = dict(count=len(codes), results=[dict(swindexcode=c, swindexname=c) for c in codes])
+        elif path.endswith("/trend/"):
+            data = [dict(swindexcode=req.url.params["swindexcode"], bargaindate=d, openindex=100,
+                         maxindex=110, minindex=99, closeindex=close, bargainamount=20, bargainsum=100)
+                    for d, close in zip(dates, [100, 105])]
+        else:
+            data = dict(results=[], count=0)
+        return httpx.Response(200, json=dict(code=200, data=data))
+
+    provider = PublicResearchProvider(tmp_path, lambda: instant(cutoff), httpx.MockTransport(source))
+    request = dict(as_of=cutoff, target_type="market", native_series=["industry_index"],
+                   dependencies=[dict(series="index:000300.SH")], missing_sessions={"index:000300.SH": dates},
+                   industry_window=("2025-12-01", "2025-12-01"))
+    result = provider(request)
+    assert not result["gaps"]
+    append_observations(tmp_path, result["native_observations"])
+    report = build_industry_report(tmp_path, trade_date=dates[-1], as_of=cutoff)
+    group, = report["groups"]
+    assert group["coverage"] == dict(expected=31, classified=31, priced=31, comparable=31)
+    assert all(row["relative_percentage_points"] == 3 for row in group["rows"])
+    assert benchmark_requests == ["fuyao", "tencent"]
+    assert report["benchmark"]["bar"]["previous_trade_date"] == dates[0]
+    assert build_industry_report(tmp_path, trade_date=dates[-1], as_of=dates[-1]+"T18:00:00+08:00")["groups"] == []
+    repeat = provider(request)
+    assert append_observations(tmp_path, repeat["native_observations"])["appended"] == 0
+    receipt, = [r for r in repeat["source_receipts"] if r.get("symbol") == "000300.SH"]
+    assert receipt["remaining_periods"] == [] and receipt["covered_periods"] == dates
+    assert benchmark_requests == ["fuyao", "tencent"]
+
+
+def test_catalog_outage_and_empty_benchmark_refresh_keep_cached_prices_but_report_failures(tmp_path, monkeypatch):
+    from roll.v3.industry_sources import collect_industry
+
+    monkeypatch.delenv("FUYAO_API_KEY", raising=False)
+    monkeypatch.delenv("INVESTODAY_API_KEY", raising=False)
+    day = "2025-12-01"
+    cutoff = day + "T18:00:00+08:00"
+    dates = lookback_sessions(day, 2)
+    observations = [dict(series="industry_index", symbol="801030.SI", trade_date=SW2021_START,
+                         payload=dict(name="基础化工", level=1, classification=CLASSIFICATION,
+                                      classification_ref="catalog", effective_start=SW2021_START))]
+    for symbol in ("000300.SH", "801030.SI"):
+        for session in dates:
+            observations.append(dict(series="daily_bar", symbol=symbol, trade_date=session,
+                                     payload=dict(open=10, high=11, low=9, close=10, volume=1, amount=10)))
+    append_observations(tmp_path, [dict(r, received_at=cutoff, source="shenwan", source_ref="fixture")
+                                   for r in observations])
+
+    def source(req):
+        if req.url.host == "proxy.finance.qq.com":
+            return httpx.Response(200, json={"data": {"sh000300": {"day": []}}})
+        return httpx.Response(503)
+
+    request = dict(as_of=cutoff, industry_window=(day, day), refresh_range=(day, day))
+    with httpx.Client(transport=httpx.MockTransport(source)) as client:
+        result = collect_industry(request, client=client, clock=lambda: instant(cutoff), data_dir=tmp_path)
+    receipts = [r for r in result["source_receipts"] if r["series"] == "daily_bar"]
+    assert {r["symbol"] for r in receipts} == {"801030.SI", "000300.SH"}
+    for receipt in receipts:
+        assert receipt["status"] == "partial" and receipt["failures"]
+        assert receipt["covered_periods"] == dates and receipt["remaining_periods"] == []
+        assert receipt["unrefreshed_periods"] == [day]
+
+
+def test_benchmark_timeout_disables_source_for_remaining_windows(tmp_path, monkeypatch):
+    from roll.v3.industry_history import benchmark_history
+    from roll.v3.market import _SCHEMA
+    from roll.v3.storage import database, ensure_schema
+
+    days = lookback_sessions("2025-12-01", 121)
+    cutoff = days[-1] + "T18:00:00+08:00"
+    monkeypatch.setenv("FUYAO_API_KEY", "fixture")
+    calls = []
+    def timeout(req):
+        calls.append(req.url.host)
+        raise httpx.ReadTimeout("offline", request=req)
+
+    with database(tmp_path) as db:
+        ensure_schema(db, _SCHEMA)
+    with httpx.Client(transport=httpx.MockTransport(timeout)) as client:
+        records, receipt = benchmark_history(client, tmp_path, days, (), dict(as_of=cutoff), lambda: instant(cutoff))
+    assert calls == ["fuyao.aicubes.cn", "proxy.finance.qq.com"]
+    assert records == [] and receipt["status"] == "fetch_failed"
+    assert receipt["remaining_periods"] == days
+
+
+@pytest.mark.parametrize(("timeout", "attempts"), [(True, 2), (False, 4)])
+def test_vendor_quote_failure_stops_windows_and_returns_remaining_dates(timeout, attempts):
+    from roll.v3.industry_history import fill_history
+
+    days = lookback_sessions("2025-12-01", 61)
+    requests = []
+    def vendor(req):
+        if req.url.path.endswith("/industries"):
+            row = dict(industryCode="110000", indexCode="801010", industryLevel=1, industryType="INDUS4_CL")
+            return httpx.Response(200, json=dict(code=0, data=[row], totalCount=1))
+        requests.append(req)
+        if timeout:
+            raise httpx.ReadTimeout("fixture", request=req)
+        return httpx.Response(503)
+
+    with httpx.Client(transport=httpx.MockTransport(vendor)) as client:
+        rows, receipts = fill_history(client, "fixture",
+            [dict(symbol="801010.SI", remaining_periods=days, partial_bar_periods=[])], days, instant)
+    assert len(requests) == attempts  # Each window allows one transport / 5xx retry.
+    assert not rows and receipts[0]["status"] == "fetch_failed"
+    assert receipts[0]["remaining_periods"] == days and receipts[0]["failures"]

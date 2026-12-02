@@ -75,7 +75,7 @@ def _margin(client, day):
         page += 1
 
 
-def collect_short(request, *, client, clock, data_dir, commit=None):
+def collect_short(request, *, client, clock, data_dir, commit=None, benchmark_receipt=None):
     deps = {d["series"] for d in request["dependencies"]}
     missing = request["missing_sessions"]
     cutoff = instant(request["as_of"])
@@ -119,6 +119,14 @@ def collect_short(request, *, client, clock, data_dir, commit=None):
                                      as_of=cutoff, use_mode=request["purpose"])
             if day <= closed and (options.get("refresh") or day not in cached):
                 days_by_symbol.setdefault(symbol, set()).add(day)
+    if benchmark_receipt:
+        # The industry collector owns precisely the sessions it attempted, including warmup.
+        benchmark = benchmark_receipt["symbol"]
+        remaining = set(benchmark_receipt["remaining_periods"])
+        days_by_symbol.get(benchmark, set()).difference_update(remaining, benchmark_receipt["covered_periods"])
+        if remaining.intersection(missing.get("index:" + benchmark, [])):
+            gaps.append(dict(series="index:" + benchmark, reason="fetch_failed",
+                             required_evidence="核对行业补库回执中的沪深 300 缺失交易日"))
     breadth_days = [d for d in missing.get("market:breadth", []) if d <= closed]
     # SSE publishes daily security detail on the following trading day.
     previous = lookback_sessions(end, 2, extension)
@@ -193,25 +201,6 @@ def collect_short(request, *, client, clock, data_dir, commit=None):
                         payload = {"trading_status": "suspended" if payload["trading_status"] == "suspended" else "unknown"}
                     quotes[symbol, row["trade_date"]] = payload
 
-    if "industry_index" in request.get("native_series", ()):
-        # The comparison window must survive failures in older backfill segments.
-        benchmark = "000300.SH"
-        recent = set(lookback_sessions(closed, 21, extension))
-        needed = days_by_symbol.get(benchmark, set()) & recent
-        load_quotes({benchmark: needed})
-        remaining = {day for day in needed if not quotes.get((benchmark, day), {}).get("close")}
-        if remaining and token:
-            try:
-                fallback = _quotes(client, None, benchmark, remaining, extension, clock, index=True)
-                native.extend(fallback)
-                for row in fallback:
-                    if row["series"] == "daily_bar" and row["quality"] == "usable":
-                        quotes[benchmark, row["trade_date"]] = row["payload"]
-            except SOURCE_ERRORS as error:
-                gaps.append(dict(series="index:" + benchmark, reason="fetch_failed",
-                                 required_evidence=f"核验沪深300同期交易日日线（{type(error).__name__}）"))
-        days_by_symbol.get(benchmark, set()).difference_update(
-            day for day in needed if quotes.get((benchmark, day), {}).get("close"))
     load_quotes(days_by_symbol)
     for day in breadth_days:
         bars = {}

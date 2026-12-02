@@ -8,10 +8,34 @@ const color = value => value == null || Number(value) === 0 ? "muted" : Number(v
 const cell = (value, cls = "") => el("td", { class: `num ${cls}` }, value);
 const columns = (labels) => labels.map((label, index) => ({ label, numeric: index > 0 }));
 
-function unitLabel(value, unit) {
-  if (value == null || !unit) return number(value);
-  const label = { share: "股", CNY: "元" }[unit];
-  return label ? `${number(value)} ${label}` : number(value);
+function turnover(bar, field) {
+  const value = bar?.[field];
+  if (value == null) return "—";
+  const unit = bar.unit?.[field];
+  const volume = field === "volume";
+  const label = volume ? "亿股" : "亿元";
+  if (unit === (volume ? "share" : "CNY")) return number(Number(value) / 1e8) + " " + label;
+  const trend = "https://www.swsresearch.com/institute-sw/api/index_publish/trend/";
+  if (bar.source === "shenwan" && bar.source_ref?.split("?")[0] === trend
+      && unit === (volume ? "Shenwan bargainamount" : "Shenwan bargainsum")) {
+    return number(value) + " " + label;
+  }
+  return number(value) + "（" + (unit || "单位待核") + "，原值）";
+}
+
+function missingInputs(point) {
+  const missing = [];
+  for (const [label, bar] of [["行业", point.industry], ["沪深 300", point.benchmark]]) {
+    if (bar?.close == null) missing.push(label + "收盘");
+    else if (bar.change_pct == null) missing.push(label + "可比前收");
+  }
+  if (point.industry?.close != null) {
+    for (const [field, label] of [["open", "开盘"], ["high", "最高"], ["low", "最低"],
+                                  ["volume", "成交量"], ["amount", "成交额"]]) {
+      if (point.industry[field] == null) missing.push("行业" + label);
+    }
+  }
+  return missing;
 }
 
 function external(label, href) {
@@ -75,6 +99,7 @@ function detailFor(row, report, points) {
   const { benchmark } = report;
   const bar = row.bar;
   const identity = row.identity;
+  const gaps = points.map(point => [point.trade_date, missingInputs(point)]).filter(([, missing]) => missing.length);
   const previous = bar?.previous_trade_date ? `（${bar.previous_trade_date}）` : "";
   return [
     el("div", { class: "focus-header" }, el("div", { class: "focus-id" },
@@ -91,6 +116,12 @@ function detailFor(row, report, points) {
     ),
     el("section", { class: "strip" },
       el("h3", { class: "strip-label" }, "同期日涨跌幅"),
+      el("p", { class: "card-sub" }, `窗口内可比 ${points.filter(p => p.relative_percentage_points != null).length} / ${points.length} 日`),
+      gaps.length ? el("details", {},
+        el("summary", {}, `查看 ${gaps.length} 个交易日的缺项`),
+        ...gaps.map(([day, fields]) => el("p", {}, day + " 缺少" + fields.join("、"))),
+        el("code", {}, `roll research sync-industry --level-one --start ${points[0].trade_date} --end ${report.trade_date}`),
+      ) : null,
       trendChart(points, row.name, benchmark.name),
       marketTable({ label: "同期日线明细", columns: columns(["交易日", "行业收盘", "行业涨跌", "基准收盘", "基准涨跌", "相对百分点"]),
         rows: [...points].reverse().map(point => el("tr", {},
@@ -116,7 +147,7 @@ function detailFor(row, report, points) {
 export async function renderIndustryView({ tradeDate, themeState, api }) {
   const report = await api("/api/market/industry", { params: { trade_date: tradeDate } });
   if (!report.groups.length) {
-    return el("section", { class: "card" }, el("div", { class: "empty-state" }, "暂无行业行情"));
+    return el("section", { class: "card" }, el("div", { class: "empty-state" }, `暂无行业行情（${report.trade_date || "暂无交易日"} 缺少可见的一级行业名录）。请先同步数据。`));
   }
   const { benchmark } = report;
   const master = el("section", { class: "card stack", "aria-label": "行业汇总" });
@@ -137,6 +168,7 @@ export async function renderIndustryView({ tradeDate, themeState, api }) {
     const group = report.groups.find(candidate => candidate.classification === classification.value);
     const { classified, expected, priced, comparable } = group.coverage;
     const selected = group.rows.find(row => row.symbol === themeState.selectedSymbol) || group.rows[0];
+    const selectedGaps = missingInputs({ industry: selected.bar, benchmark: benchmark.bar });
     const benchmarkStatus = benchmark.bar?.change_pct != null ? `${benchmark.name} ${signed(benchmark.bar.change_pct, "%")}` :
       benchmark.bar?.close != null ? `${benchmark.name} 缺少可比前收` : `${benchmark.name} 当日行情缺失`;
     master.replaceChildren(
@@ -160,13 +192,19 @@ export async function renderIndustryView({ tradeDate, themeState, api }) {
           }, el("strong", {}, row.name), el("span", { class: "watch-code" }, row.symbol))),
           cell(number(row.bar?.close)), cell(signed(row.bar?.change_pct, "%"), color(row.bar?.change_pct)),
           cell(signed(row.relative_percentage_points), color(row.relative_percentage_points)),
-          cell(unitLabel(row.bar?.volume, row.bar?.unit.volume)), cell(unitLabel(row.bar?.amount, row.bar?.unit.amount)),
+          cell(turnover(row.bar, "volume")), cell(turnover(row.bar, "amount")),
         )),
       }),
-      el("p", { class: "card-sub" }, "相对百分点为行业同日涨跌幅减沪深 300 同日涨跌幅。成交量额保留发布源口径。"),
+      el("p", { class: "card-sub" }, "相对百分点为行业同日涨跌幅减沪深 300 同日涨跌幅。量额按亿股、亿元展示；待核口径单列原值。"),
     );
-    const [heading, ...sections] = detailFor(selected, report, selected.trend.slice(-Number(range.value)));
-    detail.replaceChildren(el("div", { class: "market-list-controls market-industry-detail-head" }, heading, range), ...sections,
+    const trend = new Map(selected.trend.map(point => [point.trade_date, point]));
+    const points = report.trend_dates.slice(-Number(range.value))
+      .filter(day => day >= selected.identity.effective_start)
+      .map(day => trend.get(day) || { trade_date: day });
+    const [heading, ...sections] = detailFor(selected, report, points);
+    detail.replaceChildren(el("div", { class: "market-list-controls market-industry-detail-head" }, heading, range),
+      selectedGaps.length ? el("p", { class: "card-sub" }, `${report.trade_date} 缺少${selectedGaps.join("、")}`) : null,
+      ...sections,
       el("div", { class: "stack" }, el("strong", {}, "行业内标的"),
         ...(selected.members || []).map(symbol => el("div", { class: "actions" },
           el("a", { href: "#lab/" + encodeURIComponent(symbol) }, symbol + " · 个股研究"),

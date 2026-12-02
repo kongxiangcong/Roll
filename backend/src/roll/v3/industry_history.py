@@ -1,5 +1,6 @@
 """Fill publisher gaps with the matching SW index from the authorized Investoday feed."""
 from collections import defaultdict
+import os
 from urllib.parse import urlencode
 
 import httpx
@@ -58,6 +59,7 @@ def fill_history(client, token, quote_receipts, expected, clock):
                    for row in _pages(client, token, "/industries", {"industryType": "INDUS4_CL"}, catalog=True)
                    if row["industryType"] == "INDUS4_CL" and str(row["industryLevel"]) == "1" and row["indexCode"]}
         # Bound each range to 15 consecutive sessions (at most 465 daily rows).
+        consecutive_errors = 0
         for start in range(0, len(expected), 15):
             days = [d for d in expected[start:start + 15] if d in by_date]
             if not days:
@@ -79,9 +81,12 @@ def fill_history(client, token, quote_receipts, expected, clock):
                         records.append(dict(series="daily_bar", symbol=symbol, trade_date=day, source="investoday",
                                             source_ref=ref, received_at=timestamp(clock()), payload=payload,
                                             unit=dict(price="index_point", volume="share", amount="CNY")))
+                consecutive_errors = 0
             except ERRORS as error:
                 failures.append(dict(window=[days[0], days[-1]], error=str(error)))
-                if isinstance(error, httpx.HTTPStatusError) and error.response.status_code in (401, 403, 429):
+                consecutive_errors += 1
+                if (isinstance(error, httpx.RequestError) or consecutive_errors >= 2
+                        or isinstance(error, httpx.HTTPStatusError) and error.response.status_code in (401, 403, 429)):
                     break
     except ERRORS as error:
         failures.append(dict(error=str(error)))
@@ -97,3 +102,56 @@ def fill_history(client, token, quote_receipts, expected, clock):
                                  remaining_periods=left, failures=failures if left else [],
                                  status="obtained" if not left else "fetch_failed" if left == needed else "partial"))
     return records, receipts
+
+
+def benchmark_history(client, data_dir, days, extension, request, clock):
+    """Fill missing index closes independently in bounded source windows."""
+    from roll.v3.industry import _close, _visible_bars
+    from roll.v3.market import utc_timestamp
+    from roll.v3.overview import BENCHMARK_SYMBOL
+    from roll.v3.public_receipts import source_receipt
+    from roll.v3.public_short import SOURCE_ERRORS, _quotes
+    from roll.v3.storage import database
+
+    with database(data_dir) as db:
+        bars = _visible_bars(db, [BENCHMARK_SYMBOL], days, utc_timestamp(request["as_of"]))[BENCHMARK_SYMBOL]
+    cached = {day for day, bar in bars.items() if _close(bar) is not None}
+    records, failures, completed = [], [], set()
+    disabled = set()
+    consecutive_errors = defaultdict(int)
+    token = os.environ.get("FUYAO_API_KEY")
+    sources = ([("fuyao", token)] if token else []) + [("tencent", None)]
+    refresh = request.get("refresh_range")
+    needed = {day for day in days if day not in cached or refresh and refresh[0] <= day <= refresh[1]}
+    etf = request.get("etf") or {}
+    if etf.get("refresh") and etf.get("trade_date") in days:
+        needed.add(etf["trade_date"])
+    # Recent sessions first. Keep each successful batch even if a later window fails.
+    for end in range(len(days), 0, -60):
+        window = [day for day in days[max(0, end - 60):end] if day in needed]
+        for source, credential in sources:
+            missing = [day for day in window if day not in completed]
+            if not missing or source in disabled:
+                continue
+            try:
+                rows = _quotes(client, credential, BENCHMARK_SYMBOL, missing, extension, clock, index=True)
+                usable = {row["trade_date"] for row in rows if row["series"] == "daily_bar"
+                          and row["quality"] == "usable" and _close(row) is not None}
+                records.extend(row for row in rows if row["trade_date"] in usable)
+                completed.update(usable)
+                consecutive_errors[source] = 0
+            except SOURCE_ERRORS as error:
+                failures.append(dict(source=source, window=[missing[0], missing[-1]], error=type(error).__name__))
+                consecutive_errors[source] += 1
+                if (isinstance(error, httpx.RequestError) or consecutive_errors[source] >= 2
+                        or isinstance(error, httpx.HTTPStatusError) and error.response.status_code in (401, 403, 429)):
+                    disabled.add(source)
+    outstanding = sorted(needed - completed)
+    if outstanding:
+        failures.append(dict(reason="未取得可用基准收盘", periods=outstanding))
+    receipt = source_receipt("沪深300历史日线", "daily_bar", [days[0], days[-1]], days, cached,
+                             completed, failures, [])
+    receipt["unrefreshed_periods"] = sorted(set(outstanding) & cached)
+    if not outstanding:
+        receipt["status"] = "obtained"
+    return records, {**receipt, "symbol": BENCHMARK_SYMBOL}

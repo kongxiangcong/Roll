@@ -16,7 +16,7 @@ from urllib.parse import urlencode
 import httpx
 
 from roll.config import load_runtime_environment
-from roll.market.calendar import extended_sessions
+from roll.market.calendar import extended_sessions, lookback_sessions
 from roll.v3.market import SHANGHAI, _SCHEMA, utc_timestamp
 from roll.v3.public_receipts import source_receipt
 from roll.v3.storage import database, ensure_schema, instant, sessions, timestamp
@@ -66,12 +66,13 @@ def shenwan_verification(ca_file=None):
 
 class _ShenwanTransport(httpx.BaseTransport):
     """Load the CA only when a request actually needs the official publisher."""
-    def __init__(self):
+    def __init__(self, ca_file=None):
+        self.ca_file = ca_file
         self.transport = None
 
     def handle_request(self, request):
         if self.transport is None:
-            self.transport = httpx.HTTPTransport(verify=shenwan_verification())
+            self.transport = httpx.HTTPTransport(verify=shenwan_verification(self.ca_file))
         return self.transport.handle_request(request)
 
     def close(self):
@@ -79,10 +80,10 @@ class _ShenwanTransport(httpx.BaseTransport):
             self.transport.close()
 
 
-def shenwan_mounts(transport=None):
+def shenwan_mounts(transport=None, *, ca_file=None):
     load_runtime_environment()
     if transport is None:
-        return {"https://www.swsresearch.com": _ShenwanTransport()}
+        return {"https://www.swsresearch.com": _ShenwanTransport(ca_file)}
     return {}
 
 
@@ -323,7 +324,19 @@ def collect_industry(request, *, client, clock, data_dir, commit=None):
     end = str(cutoff.date() - timedelta(days=cutoff.time() < time(15, 5)))
     with database(data_dir) as db:
         ensure_schema(db, _SCHEMA)
-        expected = list(sessions(SW2021_START, end, extended_sessions(db)))
+        extension = extended_sessions(db)
+        start, last = request.get("industry_window", (SW2021_START, end))
+        start = max(SW2021_START, date.fromisoformat(start).isoformat())
+        last = date.fromisoformat(last).isoformat()
+        if "industry_window" in request and (last > end or start > last):
+            raise ValueError("请选择申万 2021 版生效后已收盘的区间")
+        expected = list(sessions(start, last, extension))
+        if not expected and "industry_window" in request:
+            raise ValueError("所选区间没有已收盘的行业交易日")
+        if expected:
+            # A return on the first requested date needs the preceding close.
+            prior = lookback_sessions(expected[0], 2, extension)[:-1]
+            expected = [d for d in prior if d >= SW2021_START] + expected
     native, receipts = [], []
     if expected:
         try:
@@ -336,6 +349,25 @@ def collect_industry(request, *, client, clock, data_dir, commit=None):
         except SOURCE_ERRORS as error:
             receipts.append(dict(series="industry_index", source="shenwan", status="fetch_failed",
                                  failures=[shenwan_failure(error) or str(error)]))
+            # A catalog outage must not hide holes in previously verified industries.
+            from roll.v3.industry import _active_industries, _close, _visible_bars
+            cutoff_at = utc_timestamp(request["as_of"])
+            with database(data_dir) as db:
+                symbols = [r["symbol"] for r in _active_industries(db, expected[-1], cutoff_at)
+                           if r["payload"]["classification"] == CLASSIFICATION]
+                existing = _visible_bars(db, symbols, expected, cutoff_at) if symbols else {}
+            for symbol in symbols:
+                bars = existing[symbol]
+                cached = {day for day, row in bars.items() if _close(row) is not None}
+                partial = sorted(day for day in cached if not _full_bar(bars[day]["payload"]))
+                refresh = request.get("refresh_range")
+                skipped = [d for d in expected if refresh and refresh[0] <= d <= refresh[1]]
+                needs_source = partial or skipped or set(expected) - cached
+                failures = [shenwan_failure(error) or str(error)] if needs_source else []
+                receipt = source_receipt("shenwan", "daily_bar", [expected[0], expected[-1]], expected,
+                                         cached, [], failures, [])
+                receipt["unrefreshed_periods"] = sorted(set(skipped) & cached)
+                receipts.append({**receipt, "symbol": symbol, "partial_bar_periods": partial})
         else:
             receipts.append(dict(series="industry_index", source="shenwan", status="obtained", count=len(catalog),
                                  source_ref=catalog[0][1]))
@@ -378,4 +410,12 @@ def collect_industry(request, *, client, clock, data_dir, commit=None):
         else:
             native.extend(supplement)
         receipts.extend(results)
+    if expected:
+        from roll.v3.industry_history import benchmark_history
+        bars, receipt = benchmark_history(client, data_dir, expected, extension, request, clock)
+        if bars and commit:
+            commit(bars, native=True)
+        else:
+            native.extend(bars)
+        receipts.append(receipt)
     return dict(native_observations=native, source_receipts=receipts)

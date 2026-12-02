@@ -58,6 +58,9 @@ class PublicResearchProvider:
                           event_hooks={"request": [authorize], "response": [after_response]}) as client:
             for collect in collectors:
                 options = {"commit": commit} if collect.__name__ in {"collect_macro", "collect_short", "collect_industry"} else {}
+                if collect is collect_short:
+                    options["benchmark_receipt"] = next((r for r in batch["source_receipts"]
+                        if r.get("symbol") == "000300.SH" and r["series"] == "daily_bar"), None)
                 result = collect(request, client=client, clock=self.clock, data_dir=self.data_dir, **options)
                 denied.update(source_scope(httpx.URL(url)) for url in result.get("stopped_sources", ()))
                 for key in batch:
