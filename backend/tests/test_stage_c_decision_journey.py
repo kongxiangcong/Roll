@@ -299,7 +299,8 @@ def test_chromium_rechecks_only_after_review_and_replays_both_cash_and_risk_deci
 
         clock[0] = "2026-11-27T17:00:00+08:00"
         notices[COPPER].append(notice(COPPER, 2, clock[0]))
-        card = open_research(page, COPPER)
+        page.goto(f"http://roll.test/#lab/{COPPER}/research")
+        card = page.get_by_role("region", name="个股研究结果")
         first_result, receipts = signed[COPPER]
         expect(card).to_have_attribute("data-result-id", first_result)
         button(card, "基于新材料重核").click()
@@ -325,7 +326,7 @@ def test_chromium_rechecks_only_after_review_and_replays_both_cash_and_risk_deci
         for group in receipts:
             assert reviewed[group]["previous_version"] == receipts[group]["version"]
             assert reviewed[group]["source_result_id"] == updated
-        page.goto("http://roll.test/#decision/" + COPPER)
+        card.get_by_role("link", name="前往交易页重核").click()
         page.get_by_label("比较标的").fill(COPPER + " " + BANK)
         recheck = click_receipt(page, button(page, "研究发布后重核"), "/plans/recheck")
         by_symbol = {p["symbol"]: p for p in recheck["plans"]}

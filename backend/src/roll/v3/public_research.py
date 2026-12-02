@@ -4,7 +4,7 @@ import os
 import httpx
 
 from roll.v3.etf_sources import BROWSER
-from roll.v3.industry_sources import shenwan_mounts
+from roll.v3.industry_sources import collect_industry, shenwan_mounts
 from roll.v3.public_etf import collect_etf
 from roll.v3.public_short import collect_short
 from roll.v3.research_pipeline import ResearchService
@@ -21,6 +21,8 @@ class PublicResearchProvider:
     def acquire(self, request, commit):
         series = {dep["series"] for dep in request["dependencies"]}
         collectors = []
+        if "industry_index" in request.get("native_series", ()):
+            collectors.append(collect_industry)
         if series & {"index:000300.SH", "index:000852.SH", "market:breadth", "market:margin_buy", "daily_bar"}:
             collectors.append(collect_short)
         if "market:etf_flow" in series:
@@ -55,7 +57,10 @@ class PublicResearchProvider:
         with httpx.Client(transport=self.transport, mounts=mounts, timeout=20, headers={"User-Agent": BROWSER}, follow_redirects=False,
                           event_hooks={"request": [authorize], "response": [after_response]}) as client:
             for collect in collectors:
-                options = {"commit": commit} if collect.__name__ in {"collect_macro", "collect_short"} else {}
+                options = {"commit": commit} if collect.__name__ in {"collect_macro", "collect_short", "collect_industry"} else {}
+                if collect is collect_short:
+                    options["benchmark_receipt"] = next((r for r in batch["source_receipts"]
+                        if r.get("symbol") == "000300.SH" and r["series"] == "daily_bar"), None)
                 result = collect(request, client=client, clock=self.clock, data_dir=self.data_dir, **options)
                 denied.update(source_scope(httpx.URL(url)) for url in result.get("stopped_sources", ()))
                 for key in batch:

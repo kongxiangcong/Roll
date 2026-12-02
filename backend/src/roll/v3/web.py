@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from roll.v3 import forward_window
-from roll.v3.account import AccountLedger
+from roll.v3.account import DEFAULT_BOOK_ROLES, AccountLedger
 from roll.v3.announcement_web import announcement_router
 from roll.v3.development_archive import archive_development
 from roll.v3.development_experiment import PRESET_ID, development_preset
@@ -353,6 +353,13 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
     @app.get("/")
     def index():
         return FileResponse(ASSETS / "index.html")
+
+    @app.get("/api/books")
+    def books():
+        choices = {book_id: {"book_id": book_id, "simulated": simulated, "initialized": False}
+                   for book_id, simulated in DEFAULT_BOOK_ROLES.items()}
+        choices.update((book["book_id"], book) for book in accounts.list_books())
+        return list(choices.values())
 
     @app.get("/api/overview")
     def overview(book_id: str = "real", as_of: str | None = None, include_watchlist: bool = True):

@@ -375,7 +375,8 @@ def test_sync_acquires_tracked_historical_membership_with_token(tmp_path, monkey
 
     def respond(request):
         if request.url.host != "api.tushare.pro":
-            assert not request.url.path.endswith("/current/")
+            if request.url.path.endswith("/current/"):
+                assert request.url.params["indextype"] == "一级行业"
             return httpx.Response(403)
         sources.append(request.url.host)
         assert json.loads(request.content)["params"]["ts_code"] == STOCK

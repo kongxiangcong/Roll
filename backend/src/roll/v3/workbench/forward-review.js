@@ -34,7 +34,7 @@ function planList(plans, versionFor) {
   }));
 }
 
-export function forwardPanel({ api, bookId, symbol, notify, refresh }) {
+export function forwardPanel({ api, bookId, reviewMode, symbol, notify, refresh }) {
   const body = el("div", { class: "stack" }, "正在读取前向准备情况…");
   const registration = el("div", { class: "stack" });
   const root = el("details", { class: "card stack" }, el("summary", {}, "前向准备与待办"), body, registration);
@@ -90,7 +90,7 @@ export function forwardPanel({ api, bookId, symbol, notify, refresh }) {
     const holdings = new Map();
     for (const lot of account?.lots || []) holdings.set(lot.symbol, (holdings.get(lot.symbol) || 0) + lot.quantity);
     body.replaceChildren(
-      el("p", {}, `${bookId} · 截止 ${localTime.format(new Date(report.as_of))} · ${bookId === "real" ? "真实账本" : "所选账本"}`),
+      el("p", {}, `${bookId} · 截止 ${localTime.format(new Date(report.as_of))} · ${reviewMode === "live" ? "真实账本" : "模拟账本"}`),
       account ? el("p", {}, `基线可见 · 现金 ${account.cash} 元 · 持仓 ${[...holdings].map(([code, shares]) => code + " " + shares + " 股").join("、") || "无"} · 风险预算 ${account.risk_budget?.budget_id || "未设置"}`,
         account.risk_budget ? el("a", { href: `#decision/${symbol}/budget` }, "查看预算") : null)
         : el("p", {}, `${report.account_issue}。用 roll account init --book-id ${bookId} 录入已核对的账户基线。`),
@@ -115,7 +115,7 @@ export function forwardPanel({ api, bookId, symbol, notify, refresh }) {
       if (!report.account) return;
       const mode = el("select", { "aria-label": "登记模式" }, el("option", { value: "live" }, "真实前向"),
         el("option", { value: "rehearsal" }, "演练"));
-      mode.value = bookId === "real" ? "live" : "rehearsal";
+      mode.value = reviewMode;
       const confirmed = el("input", { type: "checkbox" });
       const priceOnly = el("input", { type: "checkbox" });
       const message = el("div", { role: "status" });
@@ -159,8 +159,8 @@ export function forwardPanel({ api, bookId, symbol, notify, refresh }) {
             freeze.disabled = true;
             try {
               await api("/api/reviews", { method: "POST", body: payload });
-              notify("已登记盘后计划");
               await refresh();
+              notify("已登记盘后计划");
             } catch (err) { notify(err.message, true); freeze.disabled = false; }
           } }, "确认整本账登记");
           message.replaceChildren(el("p", {}, `目标交易日 ${view.session} · ${mode.selectedOptions[0].text} · 影子${payload.price_only ? "冻结量价" : "完整规则"}`),

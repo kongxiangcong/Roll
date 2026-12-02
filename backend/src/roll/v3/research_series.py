@@ -77,9 +77,9 @@ def acquire_series(provider, request, data_dir, names):
         return provider(request)
     appended = 0
 
-    def commit(rows):
+    def commit(rows, *, native=False):
         nonlocal appended
-        records = _observation_records(rows, request["target_id"], names)
+        records = rows if native else _observation_records(rows, request["target_id"], names)
         appended += append_observations(data_dir, records)["appended"]
 
     batch = provider.acquire(request, commit)
@@ -115,7 +115,7 @@ def ensure_series_ready(data_dir, dependencies, request, provider, *, completion
         selected = read_snapshot(data_dir, _selection(data_dir, request, scope),
                                  series="industry_membership")["observations"]
         quote_scope = next(w for w in scope if w["series"] == "daily_bar" and w["symbol"] == request["target_id"])
-        codes = {r["payload"]["index_symbol"] for r in selected if r["payload"].get("index_symbol")
+        codes = {r["payload"]["index_symbol"] for r in selected if r["payload"].get("level") != 1 and r["payload"].get("index_symbol")
                  and (r["payload"].get("effective_end") or str(end)) >= quote_scope["start"]}
         sector_deps = []
         for code in sorted(codes):
@@ -162,7 +162,8 @@ def ensure_series_ready(data_dir, dependencies, request, provider, *, completion
         supplied = {row["period_date"] for row in selected if row["series"] == "market:etf_flow"}
         selected.extend(native_flows(data_dir, snapshot, members, flow_scope, supplied))
     if request["target_type"] == "stock":
-        selected = [r for r in selected if r["series"] != "daily_bar" or raw_price_basis(r)]
+        selected = [r for r in selected if (r["series"] != "daily_bar" or raw_price_basis(r))
+                    and (r["series"] != "industry_membership" or r["value"].get("level") != 1)]
     if request["target_type"] == "industry":
         selected = [r for r in selected if r["series"] != "industry_membership"
                     or r["value"].get("index_symbol") == request["target_id"]]
