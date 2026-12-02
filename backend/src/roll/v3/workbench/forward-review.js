@@ -159,8 +159,8 @@ export function forwardPanel({ api, bookId, reviewMode, symbol, notify, refresh 
             freeze.disabled = true;
             try {
               await api("/api/reviews", { method: "POST", body: payload });
-              notify("已登记盘后计划");
               await refresh();
+              notify("已登记盘后计划");
             } catch (err) { notify(err.message, true); freeze.disabled = false; }
           } }, "确认整本账登记");
           message.replaceChildren(el("p", {}, `目标交易日 ${view.session} · ${mode.selectedOptions[0].text} · 影子${payload.price_only ? "冻结量价" : "完整规则"}`),

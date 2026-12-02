@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 from itertools import groupby
 
 from roll.market.calendar import extended_sessions, is_session, latest_session, SSE_HISTORICAL_HOLIDAYS
+from roll.v3.industry_sources import _full_bar
 from roll.v3.market import DEFAULT_SOURCE_PRIORITY, LIVE_RUN, _SCHEMA, _choose, utc_timestamp
 from roll.v3.overview import BENCHMARK_SYMBOL, market_trade_dates
 from roll.v3.storage import database, ensure_schema, instant
@@ -76,7 +77,13 @@ def _visible_bars(db, symbols, sessions, cutoff):
     for (symbol, day), candidates in groupby(versions, lambda row: (row["symbol"], row["trade_date"])):
         priority = DEFAULT_SOURCE_PRIORITY if symbol == BENCHMARK_SYMBOL else ("shenwan", *DEFAULT_SOURCE_PRIORITY)
         policy = {"use_mode": LIVE_RUN, "source_priority": priority}
-        chosen, _ = _choose(list(candidates), policy, cutoff)
+        versions = list(candidates)
+        chosen, _ = _choose(versions, policy, cutoff)
+        if (chosen and chosen["source"] == "shenwan" and not _full_bar(chosen["payload"])
+                and any(row["source"] == "investoday" for row in versions)):
+            supplement, _ = _choose([r for r in versions if r["source"] == "investoday"], policy, cutoff)
+            if supplement and _full_bar(supplement["payload"]):
+                chosen = supplement
         if chosen is not None:
             bars[symbol][day] = chosen
     return bars

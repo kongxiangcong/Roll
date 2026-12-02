@@ -250,7 +250,7 @@ def industry_at(data_dir, snapshot_id, symbol, day, cutoff, db):
     for row in rows:
         membership = row["payload"]
         start, end = membership.get("effective_start"), membership.get("effective_end")
-        if start and end and start <= day <= end and membership.get("index_symbol"):
+        if membership.get("level") != 1 and start and end and start <= day <= end and membership.get("index_symbol"):
             covering.append(membership["index_symbol"])
     indices = set(covering)
     return next(iter(indices)) if len(indices) == 1 else None
@@ -300,7 +300,7 @@ def export_market_research(data_dir, symbol, *, snapshot_id, start=DEFAULT_START
         data_dir, snapshot_id, series='industry_membership', symbol=symbol, end=end, cutoff=cutoff,
     )
     memberships = sorted(
-        (row for row in membership_replay['observations'] if row['payload']['effective_end'] >= start),
+        (row for row in membership_replay['observations'] if row['payload'].get('level') != 1 and row['payload']['effective_end'] >= start),
         key=lambda row: (row['payload']['effective_start'], row['seq']), reverse=True,
     )
     indices = tuple(dict.fromkeys(row['payload']['index_symbol'] for row in memberships))

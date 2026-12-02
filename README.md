@@ -25,7 +25,7 @@ roll market import config/research/600362.SH/dividends.json
 roll market import config/research/600362.SH/2026q3-cashflow-observation.json
 ```
 
-扶摇同步读取环境变量 `FUYAO_API_KEY`。可用 `ROLL_ENV_FILE` 指向本机配置文件。沪深 300 的扶摇缺口走公共指数补源，512400.SH 同步公共原价。已有行情日期默认复用本地版本，`--refresh` 用来采集来源修订。申万行业归属优先采用 `TUSHARE_TOKEN` 可取得的历史区间。直连申万官网时默认使用系统 HTTPS 信任库。如果缺少签发链，可从可信渠道取得含所需中间 CA 的 PEM 文件，将其路径设为 `ROLL_SHENWAN_CA_FILE` 后重试。统一同步、个股研究及来源核验共用这项配置；申万采集命令也可用 `--ca-file` 指定 CA 文件。
+扶摇同步读取环境变量 `FUYAO_API_KEY`。可用 `ROLL_ENV_FILE` 指向本机配置文件。沪深 300 的扶摇缺口走公共指数补源，512400.SH 同步公共原价。已有行情日期默认复用本地版本，`--refresh` 用来采集来源修订。申万行业归属优先采用 `TUSHARE_TOKEN` 可取得的历史区间。统一同步按申万一级行业名录采集全部行业，自 2021-12-13 起逐交易日补库。来源回执列出缺少收盘和仅有部分行情字段的日期。配置 `INVESTODAY_API_KEY` 后，统一同步还会按供应商申万行业名录的指数代码映射补采完整日线。当前成分的归属依据为来源计入日期至采集日。直连申万官网时使用系统 HTTPS 信任库并补充该站所需的 GeoTrust 中间证书。如果缺少签发链，可从可信渠道取得含所需中间 CA 的 PEM 文件，将其路径设为 `ROLL_SHENWAN_CA_FILE` 后重试。统一同步、个股研究及来源核验共用这项配置；申万采集命令也可用 `--ca-file` 指定 CA 文件。
 
 用 `roll market freeze` 指定证券、区间、序列和用途，输出快照标识。以 `roll research export 600362.SH --snapshot ID` 获取冻结的多周期指标与覆盖。三种用途分别支持严格历史时点、显式假设下的历史重建，以及包含实际取得时间约束的日常运行。已冻结输出可离线读取。
 

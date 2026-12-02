@@ -5,7 +5,7 @@ import os
 import httpx
 
 from roll.market.calendar import lookback_sessions
-from roll.v3.industry_sources import CLASSIFICATION, CLASSIFICATION_REF, SHENWAN, shenwan_failure
+from roll.v3.industry_sources import CLASSIFICATION, CLASSIFICATION_REF, _pages, _sw_data, shenwan_failure
 from roll.v3.public_disclosure import DisclosureChallenge, disclosures, missing_segment_fields
 from roll.v3.storage import timestamp
 
@@ -57,28 +57,6 @@ def _missing_intervals(members, start, end):
     if cursor <= limit:
         missing.append([cursor.isoformat(), end])
     return missing
-
-
-def _sw_data(client, route, params):
-    response = client.get(f"{SHENWAN}/{route}/", params=params)
-    response.raise_for_status()
-    body = response.json()
-    if str(body["code"]) != "200":
-        raise ValueError("申万来源响应异常")
-    return body["data"], str(response.request.url)
-
-
-def _pages(client, route, params):
-    page, count = 1, 0
-    while True:
-        data, ref = _sw_data(client, route, {**params, "page": page, "page_size": 1000})
-        yield from ((row, ref) for row in data["results"])
-        count += len(data["results"])
-        if count >= int(data["count"]):
-            return
-        if not data["results"]:
-            raise ValueError("申万分页无进展")
-        page += 1
 
 
 def _members(client, symbol, clock):

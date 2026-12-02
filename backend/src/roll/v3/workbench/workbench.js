@@ -538,7 +538,7 @@ async function renderMarketWatchlist({ tradeDate, bookId, themeState, refresh })
         el("div", { class: "strip-label" }, "相对强弱与趋势"),
         el("div", { class: "kpi-grid-3" },
           kpi("对沪深 300 (20日)", pct(m.rel_benchmark_20d, true), null, deltaClass(m.rel_benchmark_20d)),
-          kpi("对行业 (20日)", pct(m.rel_industry_20d, true), null, deltaClass(m.rel_industry_20d)),
+          kpi("对行业 (20日)", pct(m.rel_industry_20d, true), [selected.industry?.name, selected.industry?.gap].filter(Boolean).join(" · "), deltaClass(m.rel_industry_20d)),
           kpi("趋势结构", label(m.trend_state)),
         ),
       ),
