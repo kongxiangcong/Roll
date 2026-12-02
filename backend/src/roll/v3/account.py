@@ -551,6 +551,9 @@ class AccountLedger:
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
             (book_id, event_id, kind, effective_at, known_at, source, plan_id, encoded),
         )
+        if kind in {"FILL", "CORRECTION"}:
+            from roll.v3.plan import recalculate_candidates
+            recalculate_candidates(self.data_dir, db, book_id, effective_at, known_at, f"成交流水 {event_id}")
         return event_id
 
     def trade_log(self, book_id, *, as_of, known_at=None, plan_id=None) -> list[dict]:

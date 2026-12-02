@@ -17,6 +17,7 @@ def register_commitment_commands(commands):
     show.set_defaults(handler=_show)
 
     for name, help_text, description in (
+        ("release", "结束本地计划，保留未决委托占用", "输入 plan_id、event_id、effective_at，可附 known_at。"),
         ("condition", "登记或撤销跨日条件",
          "输入 plan_id、event_id、status (active/revoked)、effective_at，生效时填写 expires_at。"
          "可填写 known_at 和 description。"),
@@ -39,6 +40,6 @@ def _show(args, data_dir):
 
 def _record(args, data_dir):
     ledger = PlanLedger(data_dir)
-    record = {"condition": ledger.record_condition, "order": ledger.record_order}
+    record = {"release": ledger.release_plan, "condition": ledger.record_condition, "order": ledger.record_order}
     event_id = record[args.commitment_operation](args.book_id, **json.load(sys.stdin, parse_float=Decimal))
     return {"book_id": args.book_id, "event_id": event_id}

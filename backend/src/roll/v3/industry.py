@@ -183,13 +183,23 @@ def build_industry_report(data_dir, *, trade_date=None, as_of=None):
         identities = list(_active_industries(db, day, cutoff))
         sessions = _recent_sessions(selected, extension)
         symbols = [BENCHMARK_SYMBOL, *(item["symbol"] for item in identities)]
+        memberships = defaultdict(set)
+        versions = db.execute("""SELECT * FROM observation WHERE series='industry_membership' AND trade_date<=?
+                               ORDER BY symbol,trade_date,item_id,source,seq""", (day,))
+        for (stock, _, _), rows in groupby(versions, lambda r: (r["symbol"], r["trade_date"], r["item_id"])):
+            chosen, _ = _choose(list(rows), {"use_mode": LIVE_RUN, "source_priority": DEFAULT_SOURCE_PRIORITY}, cutoff)
+            if chosen:
+                membership = chosen["payload"]
+                if membership.get("effective_start", day) <= day <= (membership.get("effective_end") or day):
+                    memberships[membership.get("index_symbol")].add(stock)
         observations = _visible_bars(db, symbols, sessions, cutoff)
     benchmark = _daily_bars(sessions, observations[BENCHMARK_SYMBOL])
     result["benchmark"]["bar"] = benchmark[day]
     grouped = defaultdict(list)
     for identity in identities:
         grouped[identity["payload"]["classification"]].append(
-            _industry_row(identity, sessions, observations[identity["symbol"]], benchmark),
+            {**_industry_row(identity, sessions, observations[identity["symbol"]], benchmark),
+             "members": sorted(memberships[identity["symbol"]])},
         )
     result["groups"] = [_group(classification, rows) for classification, rows in sorted(grouped.items())]
     return result

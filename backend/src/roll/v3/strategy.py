@@ -516,13 +516,13 @@ def replay_frozen_signals(data_dir, strategy, snapshot, *, symbol, start, end):
     ]
 
 
-def signal_at(data_dir, version, snapshot_id, *, symbol, as_of, db=None):
+def signal_at(data_dir, version, snapshot_id, *, symbol, as_of, db=None, trade_date=None, market_cutoff=None):
     """Compute the most recent trading-session signal from the actual decision cutoff."""
     symbol = symbol.upper()
     strategy = _strategy(data_dir, version, symbol, as_of=as_of, db=db)
     snapshot = get_snapshot(data_dir, snapshot_id, db=db)
     cutoff = instant(as_of)
-    day = cutoff.date().isoformat()
+    day = trade_date or cutoff.date().isoformat()
     earliest = _bars_start(snapshot, symbol, day)
     window = list(sessions(min(day, earliest), day))[-strategy["parameters"]["slow"]:]
-    return _signal(data_dir, strategy, snapshot, symbol, window[-1] if window else day, window, cutoff, db=db)
+    return _signal(data_dir, strategy, snapshot, symbol, window[-1] if window else day, window, min(cutoff, instant(market_cutoff)) if market_cutoff else cutoff, db=db)

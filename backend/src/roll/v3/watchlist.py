@@ -59,7 +59,8 @@ def _items(db):
     rows = db.execute(
         "SELECT symbol, name, sort_order, added_at FROM watchlist_item ORDER BY sort_order, added_at, symbol"
     ).fetchall()
-    return [dict(row) for row in rows]
+    states = tracking_states(db)
+    return [{**dict(row), "tracking_mode": states.get(row["symbol"], {}).get("mode", "observe")} for row in rows]
 
 
 def list_watchlist(data_dir):
@@ -80,6 +81,8 @@ def add_watchlist(data_dir, symbol, *, name=None):
                 db.execute("UPDATE watchlist_item SET name=? WHERE symbol=?", (name.strip(), code))
                 return {**dict(existing), "name": name.strip()}
             return dict(existing)
+        tracking_states(db)
+        db.execute("INSERT OR REPLACE INTO watch_tracking VALUES (?, 'observe', NULL, NULL)", (code,))
         max_order = db.execute("SELECT COALESCE(MAX(sort_order), -1) FROM watchlist_item").fetchone()[0]
         db.execute(
             "INSERT INTO watchlist_item (symbol, name, sort_order, added_at) VALUES (?, ?, ?, ?)",
@@ -92,6 +95,8 @@ def remove_watchlist(data_dir, symbol):
     code = normalize_symbol(symbol)
     with database(data_dir, write=True) as db:
         _initialize(db)
+        tracking_states(db)
+        db.execute("INSERT OR REPLACE INTO watch_tracking VALUES (?, 'removed', NULL, NULL)", (code,))
         db.execute("DELETE FROM watchlist_item WHERE symbol=?", (code,))
     return {"removed": code}
 
@@ -107,3 +112,36 @@ def reorder_watchlist(data_dir, symbols):
             enumerate(ordered),
         )
         return _items(db)
+
+
+def tracking_states(db):
+    ensure_schema(db, """CREATE TABLE IF NOT EXISTS watch_tracking (
+        symbol TEXT PRIMARY KEY, mode TEXT NOT NULL, strategy_version TEXT, dossier_version TEXT)""")
+    return {row["symbol"]: dict(row) for row in db.execute("SELECT * FROM watch_tracking")}
+
+
+def set_tracking(data_dir, symbol, mode, strategy_version=None):
+    from roll.v3.research import ResearchDossiers
+    from roll.v3.strategy import StrategyRegistry
+    code = normalize_symbol(symbol)
+    if mode not in {"observe", "plan"}:
+        raise ValueError("跟踪状态须为观察或方案跟踪")
+    with database(data_dir, write=True) as db:
+        _initialize(db)
+        tracking_states(db)
+        if not db.execute("SELECT 1 FROM watchlist_item WHERE symbol=?", (code,)).fetchone():
+            raise ValueError("请先加入观察池")
+        dossier = None
+        if mode == "plan":
+            clock = utc_timestamp(None)
+            dossier = ResearchDossiers(data_dir).effective_version(code, clock, db=db)
+            eligible = StrategyRegistry(data_dir).for_symbol(code, clock, db=db)
+            if not dossier or not (not dossier.get("valid_until") or dossier["valid_until"] > clock) or not any(
+                e["production_eligible"] and e["strategy"]["version"] == strategy_version
+                and {strategy_version, e["protocol"]["family"]}.intersection(dossier.get("strategy_whitelist", ()))
+                for e in eligible
+            ):
+                raise ValueError("关联预案须有适用的已发布研究档案与已准入策略")
+        db.execute("INSERT OR REPLACE INTO watch_tracking VALUES (?,?,?,?)",
+                   (code, mode, strategy_version if dossier else None, dossier["version"] if dossier else None))
+        return tracking_states(db)[code]

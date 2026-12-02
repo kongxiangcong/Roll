@@ -55,8 +55,8 @@ class ResearchRunner:
                 timeout=timeout,
             )
             self._futures[attempt_id] = future
-            future.add_done_callback(lambda _done: self._drop(attempt_id))
-            return future
+        future.add_done_callback(lambda _done: self._drop(attempt_id))
+        return future
 
     def wait(self, attempt_id, timeout=None):
         with self._lock:

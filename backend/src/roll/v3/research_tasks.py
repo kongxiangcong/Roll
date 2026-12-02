@@ -18,8 +18,8 @@ from roll.v3.development_interpretation import (
 )
 from roll.v3.research_harness import ResearchHarness, HarnessFailure
 from roll.v3.research_lifecycle import AttemptStopped, ProcessConfigurationError, attempt_lock, run_process
-from roll.v3.market import utc_timestamp
-from roll.v3.market_research import export_market_research
+from roll.v3.market import LIVE_RUN, utc_timestamp
+from roll.v3.market_research import DEFAULT_START, export_market_research, freeze_symbol_market
 from roll.v3.research import ResearchDossiers, material_evidence, prepare_task_draft
 from roll.v3.storage import database, ensure_schema, instant, json_text
 
@@ -28,6 +28,9 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS research_task (
     task_id TEXT PRIMARY KEY,
     manifest TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS review_research_task (
+    task_id TEXT PRIMARY KEY, registration_id TEXT NOT NULL, symbol TEXT NOT NULL, linked_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS research_task_parent (
     task_id TEXT PRIMARY KEY REFERENCES research_task(task_id),
@@ -225,12 +228,13 @@ def freeze_manifest(data_dir, symbol, *, question, snapshot_id, as_of, materials
     symbol = symbol.strip().upper()
     cutoff = utc_timestamp(as_of)
     if basis is None:
-        market_terms = ("行业", "收盘", "行情", "股价", "涨跌", "大盘", "基准", "跑赢", "跑输",
-                        "industry", "sector", "close", "stock price", "market", "benchmark")
-        if any(term in question.lower() for term in market_terms):
-            raise ValueError("请用 --basis 指明依据：stock-close 核对最近收盘价，industry-comparison 核对五日行业"
-                             "相对收益，announcement 核对公告。")
-        basis = "announcement"
+        text = question.lower()
+        if any(term in text for term in ("行业", "跑赢", "跑输", "industry", "sector", "benchmark")):
+            basis = "industry-comparison"
+        elif any(term in text for term in ("收盘", "行情", "股价", "涨跌", "close", "stock price")):
+            basis = "stock-close"
+        else:
+            basis = "announcement"
     if basis not in BASIS:
         raise ValueError("未知研究依据：" + basis)
     titles = [title.strip() for title in required_titles]
@@ -438,7 +442,8 @@ def list_tasks(data_dir, *, symbol=None, kind=None):
     return results
 
 
-def enqueue_task(data_dir, manifest, *, parent_task_id=None, followup_link=None, development_receipt=None):
+def enqueue_task(data_dir, manifest, *, parent_task_id=None, followup_link=None, development_receipt=None,
+                 control_book=None, followup_kind=None, user_pause=False, registration_id=None):
     """Persist a pending research attempt in a short transaction so a background runner can claim it."""
     from roll.v3.development_replay import development_attempt_fields, store_development_receipt
 
@@ -458,6 +463,22 @@ def enqueue_task(data_dir, manifest, *, parent_task_id=None, followup_link=None,
         receipt["parent_task_id"] = parent_task_id
     with task_database(data_dir, write=True) as db:
         db.execute("INSERT INTO research_task VALUES (?,?)", (task_id, frozen))
+        origin = registration_id or (followup_link or {}).get("registration_id")
+        if origin:
+            from roll.v3.review import DecisionLedger
+            review = DecisionLedger(data_dir)._require_registration(db, origin)
+            if control_book and review["actual_book_id"] != control_book:
+                raise ValueError("跟进须归属原复盘的账户")
+            if manifest["symbol"] not in {p["symbol"] for p in review["plans"]}:
+                raise ValueError("跟进标的须来自原复盘")
+            db.execute("INSERT INTO review_research_task VALUES (?,?,?,?)",
+                       (task_id, origin, manifest["symbol"], utc_timestamp(None)))
+        if control_book:
+            from roll.v3.decision_controls import open_condition
+            for kind in [followup_kind, "user_pause" if user_pause else None]:
+                if kind:
+                    open_condition(data_dir, control_book, manifest["symbol"], kind, manifest["question"],
+                                   db=db, key=f"{task_id}:{kind}")
         if parent_task_id is not None:
             db.execute("INSERT INTO research_task_parent VALUES (?,?)", (task_id, parent_task_id))
         if followup_link is not None:
@@ -535,8 +556,9 @@ def _default_snapshot_for_symbol(data_dir, symbol, cutoff):
     from roll.v3.market import LIVE_RUN, freeze_snapshot, list_snapshots
 
     snapshots = list_snapshots(data_dir, symbol)
-    if snapshots:
-        return snapshots[-1]["snapshot_id"]
+    visible = [s for s in snapshots if s["as_of"] <= utc_timestamp(cutoff)]
+    if visible:
+        return visible[-1]["snapshot_id"]
     day = instant(cutoff).date().isoformat()
     created = freeze_snapshot(
         data_dir, as_of=cutoff, use_mode=LIVE_RUN,
@@ -883,7 +905,18 @@ def retry_task(data_dir, task_id, *, executor=_DEFAULT_HARNESS, executor_name=No
                                 timeout=timeout, development_receipt=development_receipt)
 
 
-def run_task(data_dir, symbol, *, question, snapshot_id, as_of, materials=(), required_titles=(), basis=None, executor=_DEFAULT_HARNESS):
+def run_task(data_dir, symbol, *, question=None, snapshot_id=None, as_of=None, materials=(), required_titles=(), basis=None,
+             executor=_DEFAULT_HARNESS):
+    as_of = instant(as_of).isoformat()
+    if question is None:
+        basis = basis or "stock-close"
+        question = f"初步了解这只股票：核对{BASIS[basis]}，列明证据缺口和后续问题"
+    if snapshot_id is None:
+        cutoff = instant(as_of)
+        with database(data_dir, write=True) as db:
+            snapshot = freeze_symbol_market(data_dir, [symbol.upper()], DEFAULT_START, cutoff.date().isoformat(),
+                                            cutoff, db, market_mode=LIVE_RUN, market_as_of=cutoff, dossiers={})
+        snapshot_id = snapshot["snapshot_id"]
     manifest = freeze_manifest(data_dir, symbol, question=question, snapshot_id=snapshot_id,
                                as_of=as_of, materials=materials, required_titles=required_titles, basis=basis)
     return start_task(data_dir, manifest, executor=executor)
@@ -922,9 +955,9 @@ def register_task_commands(research):
     register_development_commands(commands)
     run = commands.add_parser("run", help="冻结公开输入并执行首次研究")
     run.add_argument("symbol")
-    run.add_argument("--question", required=True)
-    run.add_argument("--snapshot", required=True)
-    run.add_argument("--as-of", required=True)
+    run.add_argument("--question", help="默认从个股初研开始")
+    run.add_argument("--snapshot", help="默认冻结本地已有的公开行情")
+    run.add_argument("--as-of", help="默认使用本次发起时点")
     run.add_argument("--material", action="append", default=[], metavar="JSON",
                      help="公告元数据 JSON，含 title/source/locator、url 或 document_id、received_at、file 或 excerpt")
     run.add_argument("--basis", choices=BASIS, help="问题依赖的公开证据类型")

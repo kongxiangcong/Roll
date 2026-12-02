@@ -1,6 +1,7 @@
 """Local HTTP and browser adapters for the Roll v3 application."""
 from contextlib import asynccontextmanager
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -26,7 +27,8 @@ from roll.v3.market_research import DEFAULT_BENCHMARK, DEFAULT_START, export_mar
 from roll.v3.market_sources import sync_daily_market
 from roll.v3.overview import MarketSyncRunner, build_market_watchlist, build_overview, market_trade_dates
 from roll.v3.plan import PlanLedger, generate_plans
-from roll.v3.watchlist import add_watchlist, list_watchlist, remove_watchlist, reorder_watchlist
+from roll.v3.decision_controls import cancel_exit, conditions, request_exit, resolve_condition
+from roll.v3.watchlist import set_tracking, add_watchlist, list_watchlist, remove_watchlist, reorder_watchlist
 from roll.v3.research import ResearchDossiers
 from roll.v3.research_runner import ResearchRunner
 from roll.v3.research_tasks import (
@@ -72,6 +74,51 @@ class PlanInput(BaseModel):
     snapshot_id: str | None = None
 
 
+class DecisionInput(PlanInput):
+    market_as_of: str | None = None
+    account_known_at: str | None = None
+    effective_at: str | None = None
+    confirm_symbols: list[str] = Field(default_factory=list)
+    simulated: bool = False
+    strategy_versions: list[str] = Field(default_factory=list)
+
+
+class AccountEventInput(BaseModel):
+    event_id: str = Field(min_length=1)
+    effective_at: str
+    known_at: str | None = None
+
+
+class FillInput(AccountEventInput):
+    symbol: str
+    side: str
+    quantity: int
+    price: Decimal
+    fee: Decimal = Decimal("0")
+    plan_id: str | None = None
+    broker_order_id: str | None = None
+    broker_available_after: Decimal | None = None
+    sellable_on: str | None = None
+
+
+class ReleaseInput(AccountEventInput):
+    plan_id: str
+
+
+class OrderInput(ReleaseInput):
+    order_id: str
+    status: str
+    order_quantity: int | None = None
+    max_amount: Decimal | None = None
+    broker_frozen: Decimal | None = None
+    broker_available_cash: Decimal | None = None
+
+
+class TrackingInput(BaseModel):
+    mode: str
+    strategy_version: str | None = None
+
+
 class RegistrationInput(PlanInput):
     strategy_versions: list[str] = Field(default_factory=list)
     price_only: bool | None = None
@@ -102,7 +149,11 @@ class FindingInput(ReviewClock):
 
 class ResearchTaskInput(BaseModel):
     symbol: str
-    question: str
+    question: str = ""
+    book_id: str = "real"
+    registration_id: str | None = None
+    followup_kind: str | None = None
+    user_pause: bool = False
     as_of: str | None = None
     snapshot_id: str | None = None
     basis: str | None = None
@@ -220,6 +271,44 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
     def overview(book_id: str = "real", as_of: str | None = None, include_watchlist: bool = True):
         return build_overview(data_dir, book_id=book_id, as_of=as_of, include_watchlist=include_watchlist)
 
+    @app.put("/api/watchlist/{symbol}/tracking")
+    def update_tracking(symbol: str, inputs: TrackingInput):
+        return set_tracking(data_dir, symbol, **inputs.model_dump())
+
+    @app.get("/api/conditions/{symbol}")
+    def get_conditions(symbol: str, book_id: str = "real"):
+        return conditions(data_dir, book_id, symbol)
+
+    @app.post("/api/conditions/{symbol}/{key}/resolve")
+    def resolve_followup(symbol: str, key: str, book_id: str = "real", evidence_version: str | None = None):
+        resolve_condition(data_dir, book_id, symbol, key, evidence_version=evidence_version)
+        return conditions(data_dir, book_id, symbol)
+
+    @app.post("/api/account/{book_id}/risk-exits/{plan_id}")
+    def route_invalidated_holding(book_id: str, plan_id: str):
+        return request_exit(data_dir, book_id, plan_id)
+
+    @app.post("/api/account/{book_id}/risk-exits/{plan_id}/cancel")
+    def withdraw_exit(book_id: str, plan_id: str):
+        cancel_exit(data_dir, book_id, plan_id)
+        return {"status": "cancelled"}
+
+    @app.post("/api/account/{book_id}/fills")
+    def record_fill(book_id: str, payload: FillInput):
+        if plan_id := payload.plan_id:
+            plan = plans.read(plan_id)
+            if not plan or plan["book_id"] != book_id or plan["symbol"] != payload.symbol.upper():
+                raise ValueError("成交依据须属于本账本与标的")
+        return accounts.record_fill(book_id, **payload.model_dump())
+
+    @app.post("/api/account/{book_id}/orders")
+    def record_order(book_id: str, payload: OrderInput):
+        return plans.record_order(book_id, **payload.model_dump())
+
+    @app.post("/api/account/{book_id}/release")
+    def release(book_id: str, payload: ReleaseInput):
+        return plans.release_plan(book_id, **payload.model_dump())
+
     @app.get("/api/market/dates")
     def get_market_dates():
         return market_trade_dates(data_dir)
@@ -319,10 +408,11 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
         symbol = payload.symbol.strip().upper()
         snapshot_id = payload.snapshot_id or _default_snapshot_for_symbol(data_dir, symbol, cutoff)
         manifest = freeze_manifest(
-            data_dir, symbol, question=payload.question, snapshot_id=snapshot_id, as_of=cutoff,
-            materials=payload.materials, required_titles=payload.required_titles, basis=payload.basis,
+            data_dir, symbol, question=payload.question.strip() or "初步了解公司和行业、近期趋势与证据缺口", snapshot_id=snapshot_id, as_of=cutoff,
+            materials=payload.materials, required_titles=payload.required_titles, basis=payload.basis or ("stock-close" if not payload.question.strip() else None),
         )
-        receipt = enqueue_task(data_dir, manifest)
+        receipt = enqueue_task(data_dir, manifest, control_book=payload.book_id,
+                               followup_kind=payload.followup_kind, user_pause=payload.user_pause, registration_id=payload.registration_id)
         return _submit(receipt, executor_name=payload.executor, timeout=payload.timeout)
 
     @app.post("/api/research/tasks/from-followup")
@@ -475,8 +565,23 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
         return plans.active(book_id, session)
 
     @app.post("/api/plans/preview")
-    def preview_plan(inputs: PlanInput):
+    def preview_plan(inputs: DecisionInput):
+        return generate_plans(data_dir, **inputs.model_dump(exclude={"confirm_symbols"}), publish=False)
+
+    @app.post("/api/plans/compare")
+    def compare_plans(inputs: DecisionInput):
+        return generate_plans(data_dir, **inputs.model_dump(exclude={"confirm_symbols"}), compare=True, publish=False)
+
+    @app.post("/api/plans/confirm")
+    def confirm_plans(inputs: DecisionInput):
+        if not inputs.confirm_symbols:
+            raise ValueError("请选择待确认标的")
         return generate_plans(data_dir, **inputs.model_dump(), publish=False)
+
+    @app.post("/api/plans/recheck")
+    def recheck_plans(inputs: DecisionInput):
+        return generate_plans(data_dir, **inputs.model_dump(exclude={"confirm_symbols"}), publish=False,
+                              trigger_reason="研究发布后重核", recheck=True)
 
     @app.get("/api/plans/{plan_id}")
     def read_plan(plan_id: str):

@@ -9,6 +9,7 @@ import json
 from roll.market.calendar import is_session
 from roll.v3.account import AccountLedger
 from roll.v3.decision import execution_intent
+from roll.v3.decision_controls import open_condition
 from roll.v3.entitlements import SIMULATION_BASIS, read_company_actions, settle_entitlements, value_account
 from roll.v3.execution import EXECUTION_RULES_VERSION, ExecutionRules, OpeningQuote, execute
 from roll.v3.industry_sources import STOCK
@@ -16,6 +17,7 @@ from roll.v3.market import LIVE_RUN, RECONSTRUCTED_RESEARCH, freeze_snapshot, re
 from roll.v3.plan import PlanLedger, generate_plans
 from roll.v3.research import ResearchDossiers
 from roll.v3.storage import database, ensure_schema, instant, json_text, session_time
+from roll.v3.watchlist import tracking_states
 from roll.v3.strategy import StrategyRegistry
 
 
@@ -98,7 +100,7 @@ class DecisionLedger:
         self.data_dir = data_dir
 
     def register(self, *, book_id="real", as_of=None, symbols=(), strategy_versions=(), mode="live",
-                 price_only=None, snapshot_id=None, now=None):
+                 price_only=None, snapshot_id=None, now=None, confirmed_only=False):
         clock = _clock(mode, now)
         cutoff = instant(as_of) if as_of is not None else clock
         day = cutoff.date()
@@ -136,6 +138,8 @@ class DecisionLedger:
             last = previous[-1] if previous else None
             prior_symbols = [entry["symbol"] for entry in last["plans"]] if last else [STOCK]
             selected = {symbol.upper() for symbol in symbols or prior_symbols}
+            if not symbols:
+                selected.update(s for s, state in tracking_states(db).items() if state["mode"] == "plan")
             versions = sorted(set(strategy_versions or (last["strategy_versions"] if last else ())))
             if price_only is None:
                 price_only = last.get("shadow_price_only", False) if last else False
@@ -173,9 +177,11 @@ class DecisionLedger:
 
             real = generate_plans(
                 self.data_dir, book_id=actual_book, as_of=cutoff, symbols=selected,
-                db=db, publish=mode != "reconstructed", published_at=clock,
+                db=db, publish=mode != "reconstructed", published_at=clock, register_forward=mode == "live",
+                confirmed_only=confirmed_only,
                 snapshot_id=snapshot_id if mode != "reconstructed" else None,
             )
+            selected.update(plan["symbol"] for plan in real["plans"])
             shadow = generate_plans(
                 self.data_dir, book_id=shadow_book, as_of=cutoff, symbols=selected,
                 snapshot_id=snapshot_id if mode == "reconstructed" else real["snapshot_id"],
@@ -431,6 +437,9 @@ class DecisionLedger:
             ]
             if not matching:
                 raise ValueError("结果须关联该标的与交易日已发布的真实计划版本")
+            confirmed = [plan for plan in matching if plan.get("confirmation_status") == "CONFIRMED"]
+            if plan_id is None and confirmed and (len(confirmed) > 1 or matching[-1] != confirmed[-1]):
+                raise ValueError("该时段确认后已有新版计划，请提供实际执行依据的 plan_id")
             plan = matching[-1]
             data = {
                 "symbol": plan["symbol"], "plan_id": plan["plan_id"], "status": status.upper(),
@@ -511,6 +520,13 @@ class DecisionLedger:
                 item for item in dossier["invalidation_triggers"]
                 if item.get("id", item.get("feature", "unnamed")) == trigger_id
             )
+            if record["mode"] != "reconstructed":
+                kind = "entry_condition" if trigger.get("effect") in {
+                    "block_new_risk", "pause", "pause_strategy", "risk_exit", "exit"
+                } else "question"
+                book_id = record["actual_book_id"]
+                open_condition(self.data_dir, book_id, plan["symbol"], kind, f"{trigger_id} · {reason}",
+                               at=clock, db=db, key=_identity(book_id, plan["symbol"], plan["dossier_version"], trigger_id))
             data["research_followup"] = {
                 "followup_id": _identity("research", record["registration_id"], plan["plan_id"], trigger_id),
                 "symbol": plan["symbol"], "dossier_version": plan["dossier_version"],
@@ -570,11 +586,20 @@ class DecisionLedger:
         account_events = ledger.trade_log(book_id, as_of=clock)
         fills = ledger.effective_fills(book_id, as_of=clock)
         revisions = self._real_revisions(db, record, clock)
+        tasks = defaultdict(list)
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='review_research_task'").fetchone():
+            for row in db.execute("""SELECT l.symbol,l.task_id,d.version FROM review_research_task l
+                       JOIN research_attempt a USING(task_id) JOIN research_draft d
+                       ON d.version=json_extract(a.receipt,'$.draft_version') AND d.symbol=l.symbol
+                       WHERE l.registration_id=? AND l.linked_at<=? AND d.imported_at<=? ORDER BY a.rowid""",
+                                  (record["registration_id"], utc_timestamp(clock), utc_timestamp(clock))):
+                tasks[row["symbol"]].append({"task_id": row["task_id"], "draft_version": row["version"]})
         return {
             **record, "as_of": utc_timestamp(clock), "shadow_closing": self._closing_receipt(db, record, clock),
             "plans": [
-                self._review_plan(record, entry, revisions[entry["symbol"]], opening.get(entry["symbol"]),
-                                  events, account_events, fills, clock)
+                {**self._review_plan(record, entry, revisions[entry["symbol"]], opening.get(entry["symbol"]),
+                                     events, account_events, fills, clock),
+                 "research_results": tasks[entry["symbol"]]}
                 for entry in record["plans"]
             ],
         }
@@ -613,9 +638,8 @@ class DecisionLedger:
         if deviated or any(quantity > plans[plan_id]["quantity"] for plan_id, quantity in filled.items()):
             status = "DEVIATION"
         elif filled:
-            selected = active if trades else next(plan for plan in reversed(revisions) if plan["plan_id"] in filled)
-            if quantity := filled[selected["plan_id"]]:
-                status = "FILLED" if quantity == selected["quantity"] else "PARTIAL"
+            selected = next(plan for plan in reversed(revisions) if plan["plan_id"] in filled)
+            status = "FILLED" if filled[selected["plan_id"]] == selected["quantity"] else "PARTIAL"
 
         comparisons = []
         if shadow and shadow["reason"] in {"MISSING_OPENING", "UNKNOWN_OPENING", "MISSING_REFERENCE_CLOSE",

@@ -19,6 +19,7 @@ def register_review_commands(commands):
     register.add_argument("--symbol", action="append")
     register.add_argument("--strategy-version", action="append")
     register.add_argument("--price-only", action=BooleanOptionalAction, help="影子策略使用已冻结的独立量价口径")
+    register.add_argument("--confirmed-only", action="store_true", help="当日只登记已确认买入，未选择的机会不占资")
     register.add_argument("--snapshot-id", help="使用已有行情快照，重建模式下用于影子计划")
     register.add_argument("--mode", choices=MODES, default="live")
     register.add_argument("--now", help="指定演练或重建的时钟")
@@ -69,7 +70,7 @@ def register_review_commands(commands):
 def _register(args, data_dir):
     return DecisionLedger(data_dir).register(
         book_id=args.book_id, as_of=args.as_of, symbols=args.symbol or (), strategy_versions=args.strategy_version or (),
-        price_only=args.price_only, snapshot_id=args.snapshot_id, mode=args.mode, now=args.now,
+        price_only=args.price_only, snapshot_id=args.snapshot_id, mode=args.mode, now=args.now, confirmed_only=args.confirmed_only,
     )
 
 

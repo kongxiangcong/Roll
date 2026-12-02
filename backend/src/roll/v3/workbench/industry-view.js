@@ -162,7 +162,16 @@ export async function renderIndustryView({ tradeDate, themeState, api }) {
       el("p", { class: "card-sub" }, "相对百分点为行业同日涨跌幅减沪深 300 同日涨跌幅。成交量额保留发布源口径。"),
     );
     const [heading, ...sections] = detailFor(selected, report, selected.trend.slice(-Number(range.value)));
-    detail.replaceChildren(el("div", { class: "market-list-controls market-industry-detail-head" }, heading, range), ...sections);
+    detail.replaceChildren(el("div", { class: "market-list-controls market-industry-detail-head" }, heading, range), ...sections,
+      el("div", { class: "stack" }, el("strong", {}, "行业内标的"),
+        ...(selected.members || []).map(symbol => el("div", { class: "actions" }, symbol,
+          el("button", { class: "btn btn-sm", onclick: async e => {
+            try {
+              await api("/api/watchlist", { method: "POST", body: { symbol } });
+              location.hash = "#lab/" + symbol + "/research";
+            } catch (err) { e.target.textContent = err.message; }
+          } }, "加入观察池并了解这只股票"))),
+        !selected.members?.length ? el("span", { class: "muted" }, "本地缺少当日行业成分依据") : null));
   }
   paint();
   return marketMasterDetail(master, detail);

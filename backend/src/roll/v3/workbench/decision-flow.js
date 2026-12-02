@@ -1,0 +1,132 @@
+import { el } from "./market-view.js";
+
+const labels = { question: "普通疑问", entry_condition: "入场硬条件", user_pause: "用户主动暂停" };
+const show = value => value == null ? "未知" : String(value);
+const ratio = value => value == null ? "未知" : (100 * Number(value)).toFixed(2) + "%";
+
+export function decisionFlow({ api, book, symbol, watchlist, notify, registrationId }) {
+  const body = el("div", { class: "stack" });
+  const status = el("div", { role: "status" });
+  const input = el("input", { "aria-label": "比较标的", value: [...new Set([symbol, ...watchlist.map(s => s.symbol)])].join(" ") });
+  const post = (url, data) => api(url, { method: "POST", body: data });
+  const button = (title, fn, disabled = false) => el("button", {
+    type: "button", class: "btn btn-sm", disabled,
+    onclick: async () => { try { await fn(); } catch (err) { notify(err.message, true); } },
+  }, title);
+  const request = () => ({ book_id: book, symbols: input.value.trim().split(/[，,\s]+/).filter(Boolean) });
+
+  function draw(result) {
+    body.className = result.plans.length > 1 ? "grid-2" : "stack";
+    const selected = new Set();
+    const confirmGroup = button("确认所选组合", async () => {
+      const updated = await post("/api/plans/confirm", { ...request(), confirm_symbols: [...selected] });
+      draw(updated);
+      status.textContent = "已确认 " + updated.confirmed.map(p => p.plan_id).join("、");
+    }, true);
+    body.replaceChildren(...result.plans.map(plan => {
+      const c = plan.comparison;
+      const a = c.account, r = c.risk, e = c.evidence, t = c.terms;
+      return el("section", { class: "card stack" }, el("strong", {}, plan.symbol),
+        el("p", {}, `账户与仓位 · 初始可分配 ¥${show(a.initial_cash)}，拟买 ${a.quantity} 股，占用 ¥${a.cash_reserved}。合并单股 ${ratio(a.symbol_weight_after)}、行业 ${ratio(a.industry_weight_after)}，上限余量 ¥${show(a.symbol_headroom)} / ¥${show(a.industry_headroom)}。`),
+        el("p", {}, `风险代价 · 合并止损损失 ${show(r.loss)} 元，占净值 ${ratio(r.loss_to_nav)}。止损距离 ${ratio(r.stop_distance_ratio)}，近期收盘价平均日波动 ${ratio(r.mean_absolute_daily_return)}（${show(r.daily_return_samples)} 个相邻交易日样本）。${r.gap || ""}`),
+        el("p", {}, `证据与验证 · 基本面门禁 ${show(e.research.fundamental_gate)}，依据 ${(e.research.evidence_refs || []).join("、") || "待补"}。行情日期 ${show(e.data_date)}。${e.market_gap || ""}`),
+        ...e.followups.map(f => el("p", {}, `${labels[f.kind]} · ${f.reason}`)),
+        !e.validation.length ? el("p", {}, "策略历史与前向样本均缺少可引用版本") : null,
+        ...e.validation.map(v => el("p", {}, `策略 ${v.strategy_version} · 历史 ${show(v.historical?.independent_run?.run_id)}，完成往返 ${show(v.historical_sample?.completed_round_trips)} 次，历史样本胜率 ${ratio(v.historical_sample?.win_rate)}，盈亏比 ${show(v.historical_sample?.profit_loss_ratio)} · 前向 ${show(v.forward?.signoff_id)}，样本 ${show(v.forward?.session_dates?.length)} 日 · ${v.coverage_gap.join("、")}`)),
+        el("p", {}, `预案条款 · 触发 ${show(t.trigger)} · ${show(t.entry_rule)}，参考价 ${show(t.reference_price)}，价格区间 ${show(t.price_range)}。有效至 ${t.valid_until}。退出 ${JSON.stringify(t.exit || plan.exit_conditions)}`),
+        ...(c.holding_exits || []).map(item => el("span", {}, item)),
+        !c.confirmable ? el("p", {}, c.blocking_reasons.join(" · ")) : null,
+        plan.changes?.action ? el("p", {}, `动作从 ${plan.changes.action.previous || "首版"} 变为 ${plan.action}，本版 ${plan.quantity} 股`) : null,
+        plan.plan_id ? el("p", {}, `修订 ${plan.revision} · ${plan.trigger_reason} · 行情截止 ${plan.market_as_of} · 账户获知 ${plan.account_known_at} · 替代 ${plan.replaces_plan_id || "首版"} · 当前版本 ${plan.plan_id}`) : null,
+        el("label", {}, el("input", { type: "checkbox", disabled: !c.confirmable, onchange: e => {
+          if (e.target.checked) selected.add(plan.symbol); else selected.delete(plan.symbol);
+          confirmGroup.disabled = selected.size === 0;
+        } }), "组合选择 " + plan.symbol),
+        button("确认 " + plan.symbol, async () => {
+          const updated = await post("/api/plans/confirm", { ...request(), confirm_symbols: [plan.symbol] });
+          draw(updated);
+          status.textContent = "已确认 " + updated.confirmed[0].plan_id;
+        }, !c.confirmable));
+    }));
+    if (result.plans.length > 1) body.append(confirmGroup);
+    const versions = Object.entries(result.current_executable_versions || {}).map(([s, id]) => s + " " + id);
+    status.textContent = [result.tradeoff, versions.length ? "当前可执行版本 " + versions.join("、") : null].filter(Boolean).join(" ");
+  }
+
+  const question = el("input", { placeholder: "公告线索或跟进问题" });
+  const kind = el("select", { "aria-label": "待核实权限" },
+    ...["question", "entry_condition"].map(k => el("option", { value: k }, labels[k])));
+  const pause = el("input", { type: "checkbox" });
+  const title = el("input", { placeholder: "公告标题" });
+  const source = el("input", { placeholder: "发布来源" });
+  const reference = el("input", { placeholder: "公开网址或文号" });
+  const locator = el("input", { placeholder: "页码或段落" });
+  const excerpt = el("textarea", { placeholder: "公告原文摘录" });
+  const materialForm = el("details", {}, el("summary", {}, "附公开公告材料"),
+    el("div", { class: "form-grid" }, title, source, reference, locator, excerpt));
+  function materials() {
+    if (![title, source, reference, locator, excerpt].some(field => field.value.trim())) return [];
+    const ref = reference.value.trim();
+    return [{ title: title.value, source: source.value, locator: locator.value,
+      [/^https?:/.test(ref) ? "url" : "document_id"]: ref, excerpt: excerpt.value,
+      received_at: new Date().toISOString() }];
+  }
+  const controls = el("div", { class: "stack" });
+  async function loadConditions() {
+    const items = await api("/api/conditions/" + symbol, { params: { book_id: book } });
+    controls.replaceChildren(...items.map(f => el("div", {}, labels[f.kind] + " · " + f.reason,
+      button(f.kind === "user_pause" ? "撤回个人暂停" : "核实并关闭", async () => {
+        const dossier = f.kind === "entry_condition" ? await api("/api/research/" + symbol + "/dossiers") : null;
+        await api(`/api/conditions/${symbol}/${f.id}/resolve`, {
+          method: "POST", params: { book_id: book, evidence_version: dossier?.version } });
+        await loadConditions();
+      }))));
+  }
+  return el("section", { class: "card stack" },
+    el("h2", { class: "card-title" }, "机会比较与复核"), input,
+    el("div", { class: "actions" },
+      button("独立试算", async () => draw(await post("/api/plans/compare", request()))),
+      button("研究发布后重核", async () => draw(await post("/api/plans/recheck", request()))),
+      button("今日都不动", () => { body.replaceChildren(); status.textContent = "已结束比较"; })),
+    status, body, el("div", { class: "field-row" }, question, kind, el("label", {}, pause, "暂停新增风险")), materialForm,
+    el("div", { class: "actions" }, button("发起公告跟进", async () => {
+      if (!question.value.trim()) throw Error("请填写待核对的公告线索");
+      await post("/api/research/tasks", { symbol, book_id: book, question: question.value, basis: "announcement",
+        followup_kind: kind.value, user_pause: pause.checked, registration_id: registrationId, materials: materials() });
+      await loadConditions();
+    }), button("查看待核实事项", loadConditions)), controls);
+}
+
+export function accountEntry(api, book, symbol, notify, plan = {}) {
+  const field = (label, value = "") => el("label", {}, label, el("input", { value, "aria-label": label }));
+  const id = field("券商流水标识"), occurred = field("发生时间"), qty = field("实际股数"), price = field("成交价");
+  const fee = field("费用", "0"), version = field("下单计划版本", plan.plan_id || ""), order = field("券商委托标识");
+  const frozen = field("券商冻结"), available = field("券商可用现金");
+  const kind = el("select", { "aria-label": "录入类型" },
+    ...Object.entries({ SELL: "实际卖出", BUY: "实际买入", pending: "报单待结果", cancelled: "余单撤销",
+      expired: "余单失效", filled: "委托已成交", release: "撤销本地确认" }).map(([value, name]) => el("option", { value }, name)));
+  const val = f => f.querySelector("input").value.trim();
+  return el("details", {}, el("summary", {}, "录入委托、成交或撤销确认"), el("form", { class: "form-grid",
+    onsubmit: async event => {
+      event.preventDefault();
+      const data = { event_id: val(id), effective_at: val(occurred) || new Date().toISOString() };
+      if (!data.event_id) return notify("请输入流水标识", true);
+      if (val(version)) data.plan_id = val(version);
+      let path = "orders";
+      if (["BUY", "SELL"].includes(kind.value)) {
+        path = "fills";
+        Object.assign(data, { symbol, side: kind.value, quantity: Number(val(qty)), price: val(price), fee: val(fee) });
+        if (val(order)) data.broker_order_id = val(order);
+        if (val(available)) data.broker_available_after = val(available);
+      } else if (kind.value === "release") path = "release";
+      else {
+        Object.assign(data, { order_id: val(order), status: kind.value });
+        if (val(qty)) data.order_quantity = Number(val(qty));
+        if (val(frozen)) data.broker_frozen = val(frozen);
+        if (val(available)) data.broker_available_cash = val(available);
+      }
+      try { await api(`/api/account/${encodeURIComponent(book)}/${path}`, { method: "POST", body: data }); notify("已登记"); }
+      catch (err) { notify(err.message, true); }
+    } }, kind, id, occurred, version, qty, price, fee, order, frozen, available,
+    el("button", { type: "submit", class: "btn btn-sm" }, "保存账户事实")));
+}
