@@ -8,8 +8,9 @@ import json
 from tempfile import TemporaryDirectory
 
 from roll.v3.account import AccountLedger
-from roll.v3.decision import DECISION_RULES_VERSION
+from roll.v3.decision import LEGACY_DECISION_RULES_VERSION
 from roll.v3.development_attribution import attribute_development
+from roll.v3.watchlist import display_name
 from roll.v3.development_experiment import (
     PATHS, development_preset, freeze_development_inputs, observation_reference, public_manifest,
 )
@@ -192,7 +193,7 @@ def _replay(inputs, market_always_true):
         "initial_date": start, "initial_mark": initial_marks, "initial_accounts": initial_accounts,
         "last_session": trace[-1]["date"], "pending_intents": pending,
         "pending_policy": "末日的超窗意图未读取下一开盘，也未计入成交或未成交。",
-    }, {"decision": DECISION_RULES_VERSION, "execution": EXECUTION_RULES_VERSION,
+    }, {"decision": LEGACY_DECISION_RULES_VERSION, "execution": EXECUTION_RULES_VERSION,
         "execution_parameters": asdict(rules), "accounting_basis": SIMULATION_BASIS,
         "initial": initial}
 
@@ -307,7 +308,7 @@ def calculate_development(inputs, *, market_always_true=False):
     if inputs.sample["effective_window"] is None:
         return _identified({**basis, "status": "blocked", "failure_stage": "common_sample", "gaps": [{
             "reason": "开发窗口没有两组特征同时就绪的交易日",
-            "required_evidence": "连续且可用的江西铜业量价与权益观测及沪深 300 收盘观测",
+            "required_evidence": f"连续且可用的{display_name(inputs.preset['symbol'])}量价与权益观测及沪深 300 收盘观测",
             "blocking": True, "coverage_ref": inputs.input_ref + "#sample",
             "candidate_day_count": inputs.sample["candidate_day_count"],
             "loss_reason_counts": inputs.sample["loss_reason_counts"],
@@ -334,9 +335,9 @@ def calculate_development(inputs, *, market_always_true=False):
     return _identified(receipt)
 
 
-def prepare_development(data_dir, snapshot_id, *, preset_id):
+def prepare_development(data_dir, snapshot_id, *, preset_id, symbol="600362.SH"):
     """Return task inputs and a computed receipt or a structured preflight/calculation failure."""
-    preset = development_preset(preset_id)
+    preset = development_preset(preset_id, symbol=symbol)
     end = preset["protocol"]["windows"]["development"]["end"]
     manifest = {
         "kind": "development_experiment", "symbol": preset["symbol"], "preset": preset, "snapshot_id": snapshot_id,
@@ -344,7 +345,7 @@ def prepare_development(data_dir, snapshot_id, *, preset_id):
     }
     stage = "freeze_inputs"
     try:
-        inputs = freeze_development_inputs(data_dir, snapshot_id, preset_id=preset_id)
+        inputs = freeze_development_inputs(data_dir, snapshot_id, preset_id=preset_id, symbol=symbol)
         manifest = public_manifest(inputs)
         stage = "replay"
         return manifest, calculate_development(inputs)
@@ -384,7 +385,8 @@ def verify_development(data_dir, task_id):
     previous = read_development_receipt(data_dir, task_id)
     if previous["status"] == "failed":
         raise ValueError(f"研究任务的开发计算失败，无法核验实验结果：{task_id}")
-    _, recomputed = prepare_development(data_dir, previous["snapshot_id"], preset_id=previous["preset_id"])
+    _, recomputed = prepare_development(data_dir, previous["snapshot_id"], preset_id=previous["preset_id"],
+                                        symbol=previous["preset"]["symbol"])
     checks = {name: name in recomputed and json_text(previous[name]) == json_text(recomputed[name])
               for name in ("input_ref", "sample", "metrics", "opportunities", "coverage", "sessions", "self_check", "attribution")
               if name in previous}

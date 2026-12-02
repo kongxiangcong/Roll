@@ -106,8 +106,10 @@ def abandon(db, receipt):
 
 
 def read_receipt(data_dir, receipt):
-    # Only running/cancelling attempts hold an OS lock; pending attempts await a worker claim.
-    if receipt["status"] in ("running", "cancelling") and receipt.get("receipt_version") == 2:
+    # A queued scenario retains its owner's lock until its single worker completes.
+    owned = receipt["status"] in ("running", "cancelling") or (
+        receipt["status"] == "pending" and receipt.get("execution_sha256"))
+    if owned and receipt.get("receipt_version") == 2:
         with attempt_lock(data_dir, receipt["attempt_id"], observe=True) as lock:
             if lock is not None:
                 if receipt.get("supervised") or receipt.get("executor") == "codex":
@@ -115,8 +117,12 @@ def read_receipt(data_dir, receipt):
                     # the child lock until every descendant has actually been reaped.
                     with attempt_lock(data_dir, receipt["attempt_id"], children=True, wait=True):
                         if re.fullmatch(r"attempt-[0-9a-f]{32}", receipt["attempt_id"]):
-                            runtime = Path(data_dir) / "research-attempts" / receipt["attempt_id"] / "runtime"
-                            if runtime.exists():
+                            if receipt.get("execution_sha256"):
+                                from roll.v3.research_harness import runtime_path
+                                runtime = runtime_path(data_dir, receipt["attempt_id"])
+                            else:
+                                runtime = Path(data_dir) / "research-attempts" / receipt["attempt_id"] / "runtime"
+                            if runtime.is_dir() and not runtime.is_symlink():
                                 shutil.rmtree(runtime)
                 with task_database(data_dir, write=True) as db:
                     row = db.execute("SELECT receipt FROM research_attempt WHERE attempt_id=?",
@@ -411,7 +417,9 @@ def list_tasks(data_dir, *, symbol=None, kind=None):
         for row in rows:
             manifest = json.loads(row["manifest"])
             task_kind = "development_experiment" if is_development(manifest) else "dossier"
-            if target_symbol and manifest.get("symbol", "").upper() != target_symbol:
+            if manifest.get("scenario_id"):
+                task_kind = "scenario"
+            if target_symbol and manifest.get("symbol", manifest.get("target_id", "")).upper() != target_symbol:
                 continue
             if kind and task_kind != kind:
                 continue
@@ -435,6 +443,12 @@ def list_tasks(data_dir, *, symbol=None, kind=None):
                 "latest_attempt": latest,
                 "attempts": attempts,
             }
+            if task_kind == "dossier":
+                draft_version = latest.get("draft_version") if latest else None
+                entry["awaiting_publication"] = bool(draft_version and not ResearchDossiers(data_dir).version(
+                    manifest["symbol"], draft_version, db=db))
+            if task_kind == "scenario":
+                entry.update({key: manifest[key] for key in ("scenario_id", "target_id", "target_type", "thread_kind")})
             if task_kind == "development_experiment":
                 entry["preset_id"] = (manifest.get("preset") or {}).get("id")
                 entry["archives"] = read_development_archives(db, row["task_id"])
@@ -572,50 +586,26 @@ def _default_snapshot_for_symbol(data_dir, symbol, cutoff):
     return created["snapshot_id"]
 
 
-def build_followup_manifest(data_dir, followup_id, *, snapshot_id=None, as_of=None, materials=(), basis=None):
-    """Export ONLY allowlisted public trigger & evidence fields from a review followup; keep private ledger IDs local."""
-    with database(data_dir) as db:
-        rows = db.execute(
-            "SELECT recorded_at, payload FROM forward_event WHERE kind='finding' ORDER BY seq"
-        ).fetchall()
-    followup = None
-    recorded_at = None
-    for row in rows:
-        payload = json.loads(row["payload"])
-        candidate = payload.get("research_followup")
-        if candidate and candidate.get("followup_id") == followup_id:
-            followup = candidate
-            recorded_at = row["recorded_at"]
-            break
-    if followup is None:
-        raise ValueError(f"无此复盘跟进线索：{followup_id}")
+def public_review_followup(data_dir, followup_id):
+    """Resolve the local review link and export its public trigger and evidence only."""
+    from roll.v3.market import list_snapshots
+    from roll.v3.review import DecisionLedger
 
+    followup = DecisionLedger(data_dir).research_followup(followup_id)
     symbol = followup["symbol"].upper()
-    cutoff = utc_timestamp(as_of or recorded_at)
-    snap = snapshot_id or _default_snapshot_for_symbol(data_dir, symbol, cutoff)
+    if "request_id" in followup:
+        public = {"question": followup["question"], "materials": followup["materials"]}
+        link = {k: followup[k] for k in ("followup_id", "registration_id", "plan_id")}
+        return symbol, followup["recorded_at"], public, link
     public_trigger = _public_trigger(followup.get("trigger") or {})
     hypothesis = (followup.get("hypothesis") or public_trigger.get("hypothesis")
                   or public_trigger.get("condition") or followup["trigger_id"])
-    question = f'复核证伪条件「{followup["trigger_id"]}」对投资假设「{hypothesis}」的影响'
-    chosen_basis = basis
-    if chosen_basis is None:
-        if materials:
-            chosen_basis = "announcement"
-        elif public_trigger.get("feature") == "close":
-            chosen_basis = "stock-close"
-        else:
-            chosen_basis = "announcement"
-
-    public_refs = [
-        ref for ref in followup.get("evidence_refs", ())
-        if isinstance(ref, str) and ref.strip()
-        and not any(token in ref for token in (followup["plan_id"], followup["registration_id"], followup_id))
-    ]
-    manifest = freeze_manifest(
-        data_dir, symbol, question=question, snapshot_id=snap, as_of=cutoff,
-        materials=materials, basis=chosen_basis,
-    )
-    manifest["followup"] = {
+    evidence = ResearchDossiers(data_dir).inputs(symbol, as_of=followup["recorded_at"])["evidence"]
+    known_refs = {item["id"] for item in evidence}
+    known_refs.update("market:" + snap["snapshot_id"] for snap in list_snapshots(data_dir, symbol)
+                      if snap["as_of"] <= followup["recorded_at"])
+    public_refs = [ref for ref in followup.get("evidence_refs", ()) if ref in known_refs]
+    public = {
         "trigger_id": followup["trigger_id"],
         "hypothesis": hypothesis,
         "trigger": public_trigger,
@@ -628,6 +618,31 @@ def build_followup_manifest(data_dir, followup_id, *, snapshot_id=None, as_of=No
         "trigger_id": followup["trigger_id"],
         "dossier_version": followup["dossier_version"],
     }
+    return symbol, followup["recorded_at"], public, link
+
+
+def build_followup_manifest(data_dir, followup_id, *, snapshot_id=None, as_of=None, materials=(), basis=None):
+    """Export ONLY allowlisted public trigger & evidence fields from a review followup; keep private ledger IDs local."""
+    symbol, recorded_at, public, link = public_review_followup(data_dir, followup_id)
+    if "trigger_id" not in public:
+        raise ValueError("公告跟进已关联场景研究，请从原事项查看或重试")
+    cutoff = utc_timestamp(as_of or recorded_at)
+    snap = snapshot_id or _default_snapshot_for_symbol(data_dir, symbol, cutoff)
+    question = f'复核证伪条件「{public["trigger_id"]}」对投资假设「{public["hypothesis"]}」的影响'
+    chosen_basis = basis
+    if chosen_basis is None:
+        if materials:
+            chosen_basis = "announcement"
+        elif public["trigger"].get("feature") == "close":
+            chosen_basis = "stock-close"
+        else:
+            chosen_basis = "announcement"
+
+    manifest = freeze_manifest(
+        data_dir, symbol, question=question, snapshot_id=snap, as_of=cutoff,
+        materials=materials, basis=chosen_basis,
+    )
+    manifest["followup"] = public
     return manifest, link
 
 
@@ -708,11 +723,8 @@ def prepare_claim(data_dir, receipt, frozen, executor):
                            log_ref=None, exit_code=None, error=f"无法创建尝试日志（errno={error.errno}）")
 
 
-def run_claimed(data_dir, receipt, frozen, executor, *, development_public=None):
+def supervise_attempt(data_dir, receipt, deadline):
     attempt_id = receipt["attempt_id"]
-    external = isinstance(executor, ResearchHarness)
-    deadline = time.monotonic() + executor.timeout if external else None
-
     def check_state():
         with task_database(data_dir) as db:
             row = db.execute("SELECT json_extract(receipt, '$.status') FROM research_attempt WHERE attempt_id=?",
@@ -735,6 +747,16 @@ def run_claimed(data_dir, receipt, frozen, executor, *, development_public=None)
             receipt["exit_code"] = process.returncode
             raise AttemptStopped("interrupted", f"研究命令被信号 {-process.returncode} 终止")
         return process
+
+    return supervised
+
+
+def run_claimed(data_dir, receipt, frozen, executor, *, development_public=None):
+    attempt_id = receipt["attempt_id"]
+    external = isinstance(executor, ResearchHarness)
+    deadline = time.monotonic() + executor.timeout if external else None
+
+    supervised = supervise_attempt(data_dir, receipt, deadline) if external else None
 
     def commit(completed, draft=None):
         with task_database(data_dir, write=True) as db:

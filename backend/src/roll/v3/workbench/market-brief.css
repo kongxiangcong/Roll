@@ -1,0 +1,24 @@
+.market-brief { margin-bottom: 1rem; }
+.market-brief > [role="status"]:empty { display: none; }
+.brief-columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .8rem; }
+.brief-column { min-width: 0; overflow-wrap: anywhere; }
+.brief-column h3, .brief-comparison h3 { font-size: 1rem; margin: 0 0 .5rem; }
+.brief-column summary { cursor: pointer; padding: .25rem 0; }
+.brief-column ul { padding-left: 1.25rem; }
+.brief-readings { line-height: 1.65; }
+.brief-comparison { padding: .8rem 1rem; border-left: 3px solid var(--primary); background: var(--surface); }
+.brief-comparison p { margin: .3rem 0; }
+@media (max-width: 760px) { .brief-columns { grid-template-columns: 1fr; } }
+
+.research-history { margin-top: .75rem; }
+.research-history select { max-width: 100%; }
+.research-record { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24rem; overflow-y: auto; }
+.brief-column[data-replay] > :not(h3):not(.research-history) { display: none; }
+.stock-card[data-replay] > .stock-body { display: none; }
+
+#sync-history { position: relative; }
+#sync-history summary { cursor: pointer; color: var(--ink-secondary); }
+#sync-history section { position: absolute; top: 1.7rem; right: 0; width: min(30rem, 86vw);
+  white-space: normal; overflow-wrap: anywhere; max-height: 65vh; overflow: auto; }
+#sync-history select { width: 100%; }
+#sync-history small { display: block; }

@@ -14,11 +14,11 @@ def register_account_commands(commands):
     writes = (
         ("init", _initialize, "建立现金及持仓基线，字段 cash、available_cash、lots、effective_at、simulated（默认 false）"),
         ("fill", _record_event, "录入券商成交，字段 event_id、symbol、side、quantity、price、fee、effective_at"),
-        ("correct", _record_event, "更正成交，字段 event_id、target_event_id、replacement、known_at"),
-        ("cash", _record_event, "登记资金变动，字段 event_id、delta、effective_at"),
+        ("correct", _record_event, "更正成交或出入金，字段 event_id、target_event_id、replacement、known_at"),
+        ("cash", _record_event, "登记资金变动，字段 event_id、delta、effective_at、可选 outflow_id"),
         ("shares", _record_shares, "登记到账股份，字段 event_id、lot、effective_at"),
         ("budget", _set_budget, "登记风险预算版本，字段 budget_id、effective_at、cash_reserve、max_total_exposure、"
-         "max_symbol_exposure、max_industry_exposure"),
+         "max_symbol_exposure、max_industry_exposure、scheduled_outflows、max_drawdown_amount、max_drawdown_fraction、monthly_contribution"),
     )
     for operation, handler, description in writes:
         parser = operations.add_parser(
@@ -68,7 +68,7 @@ def _record_shares(args, data_dir):
 
 
 def _set_budget(args, data_dir):
-    budget_id = AccountLedger(data_dir).set_risk_budget(args.book_id, **_payload())
+    budget_id = AccountLedger(data_dir).set_risk_budget(args.book_id, recheck=True, **_payload())
     return {"book_id": args.book_id, "budget_id": budget_id}
 
 

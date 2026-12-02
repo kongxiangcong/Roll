@@ -1,5 +1,6 @@
 """Fuyao raw daily observations and sync into the versioned market store."""
 
+from contextlib import nullcontext
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import json
@@ -28,15 +29,20 @@ PRICE_SERIES = ('daily_bar', 'daily_open')
 def _get(client, token, path, symbol, params):
     response = client.get(FUYAO + path, params={'thscode': symbol, **params},
                           headers={'X-api-key': token}, follow_redirects=False, timeout=20)
-    if response.status_code != 200:
-        raise ValueError(f'扶摇 HTTP {response.status_code}')
-    body = json.loads(response.content, parse_float=Decimal)
+    response.raise_for_status()
+    return fuyao_data(response.content, path, symbol)
+
+
+def fuyao_data(content, path, symbol):
+    body = json.loads(content, parse_float=Decimal)
     # For this event endpoint, 3002 reports that the requested window has no events.
     if path == ACTION_PATH and body['code'] == 3002:
         return {'item': []}
     if body['code'] != 0:
         raise ValueError(f"扶摇业务码 {body['code']}")
     data = body['data']
+    if not isinstance(data, dict) or not isinstance(data.get('item'), list):
+        raise ValueError('扶摇响应缺少记录列表')
     if data.get('thscode', symbol) != symbol:
         raise ValueError('扶摇返回的证券代码不符')
     return data
@@ -89,9 +95,13 @@ def _observed_row(symbol, day, path, received_at, *, series, at, unit, payload,
     }
 
 
-def _factors(client, token, symbol, start, end):
+def _received():
+    return datetime.now(timezone.utc)
+
+
+def _factors(client, token, symbol, start, end, clock=_received):
     data = _get(client, token, ACTION_PATH, symbol, {'from': str(start), 'to': str(end)})
-    received = datetime.now(timezone.utc)
+    received = clock()
     result = {}
     for item in data['item']:
         day = _day(item['ex_date_ms'])
@@ -128,14 +138,14 @@ def _basis(prior_close, factor, factors_known):
     return str(price), 'fuyao_adjustment_factor'
 
 
-def _bars(client, token, symbol, start, end, *, index, factors, extension):
+def _bars(client, token, symbol, start, end, *, index, factors, extension, clock=_received):
     lookback = _previous_session(start, extension) or start
     path = '/api/a-share-index/prices/historical' if index else '/api/a-share/prices/historical'
     params = {'start': _millis(lookback, time.min), 'end': _millis(end, time.max), 'interval': '1d'}
     if not index:
         params['adjust'] = 'none'
     data = _get(client, token, path, symbol, params)
-    received = datetime.now(timezone.utc)
+    received = clock()
     if data.get('adjust', params.get('adjust')) != params.get('adjust') or data.get('interval', '1d') != '1d':
         raise ValueError('扶摇日线口径不符')
     rows = {}
@@ -155,7 +165,9 @@ def _bars(client, token, symbol, start, end, *, index, factors, extension):
         previous = rows.get(_previous_session(day, extension), {})
         prior = _number(previous.get('close_price'))
         pre_close, pre_close_basis = _basis(prior, (factors or {}).get(day), index or factors is not None)
-        status = 'trading' if prices['open'] is not None and Decimal(prices['open']) > 0 else 'unknown'
+        status = item.get('trading_status')
+        if status not in ('suspended', 'unknown'):
+            status = 'trading' if prices['open'] is not None and Decimal(prices['open']) > 0 else 'unknown'
         open_payload = {'open': prices['open'], 'prior_close': prior, 'pre_close': pre_close,
                         'pre_close_basis': pre_close_basis, 'trading_status': status}
         quality = 'usable' if all(value is not None and Decimal(value) > 0 for value in prices.values()) else 'anomalous'
@@ -173,11 +185,11 @@ def _bars(client, token, symbol, start, end, *, index, factors, extension):
         )
 
 
-def _tencent_bars(client, symbol, start, end, extension):
+def _tencent_bars(client, symbol, start, end, extension, clock=_received):
     is_proxy = symbol == INDUSTRY_PROXY
     price_unit = 'CNY/share' if is_proxy else 'index_point'
     lookback = _previous_session(start, extension) or start
-    ticker = 'sh' + symbol.split('.')[0]
+    ticker = symbol.split('.')[1].lower() + symbol.split('.')[0]
     adjustment = '' if is_proxy else 'qfq'
     response = client.get(
         TENCENT_KLINE,
@@ -185,7 +197,7 @@ def _tencent_bars(client, symbol, start, end, extension):
         timeout=20,
     )
     response.raise_for_status()
-    received = datetime.now(timezone.utc)
+    received = clock()
     data = response.json()['data'][ticker]['day']
     previous = None
     for item in data:
@@ -214,8 +226,12 @@ def _tencent_bars(client, symbol, start, end, extension):
         previous = close
 
 
+def _failure_code(error):
+    return f'HTTP {error.response.status_code}' if isinstance(error, httpx.HTTPStatusError) else type(error).__name__
+
+
 def sync_daily_market(data_dir, *, symbols=DEFAULT_SYMBOLS, start='2020-01-02', end=None,
-                      indices=(), refresh=False, warmup=0):
+                      indices=(), refresh=False, warmup=0, client=None, transport=None):
     now = datetime.now(SHANGHAI)
     last = now.date() if now.time() >= time(15, 5) else now.date() - timedelta(days=1)
     with database(data_dir) as db:
@@ -226,7 +242,7 @@ def sync_daily_market(data_dir, *, symbols=DEFAULT_SYMBOLS, start='2020-01-02', 
         raise ValueError('请选择已收盘的行情区间')
 
     symbols = tuple(dict.fromkeys(symbol.upper() for symbol in symbols))
-    index_symbols = {'000300.SH', *(symbol.upper() for symbol in indices)}
+    index_symbols = {'000300.SH', '000852.SH', *(symbol.upper() for symbol in indices)}
     scope = []
     for symbol in symbols:
         series = ('daily_bar',) if symbol == INDUSTRY_PROXY else PRICE_SERIES
@@ -244,22 +260,29 @@ def sync_daily_market(data_dir, *, symbols=DEFAULT_SYMBOLS, start='2020-01-02', 
 
     appended = 0
     if operations:
+        stopped = {}
         token = None
         if any(symbol != INDUSTRY_PROXY for symbol, _, _ in operations):
             load_runtime_environment()
             token = os.environ.get('FUYAO_API_KEY')
             if not token:
                 raise ValueError('FUYAO_API_KEY 未配置')
-        with httpx.Client() as client:
+        options = {'transport': transport} if transport is not None else {}
+        with (nullcontext(client) if client is not None else httpx.Client(**options)) as client:
             for symbol, left, right in operations:
                 index = symbol in index_symbols or symbol.endswith('.TI')
                 window = {'symbol': symbol, 'start': str(left), 'end': str(right)}
+                source = 'tencent' if symbol == INDUSTRY_PROXY else 'fuyao'
+                if source in stopped:
+                    failures.append({**window, 'series': 'daily_bar', 'source': source, 'error': stopped[source]})
+                    continue
                 if symbol == INDUSTRY_PROXY:
                     try:
                         rows = list(_tencent_bars(client, symbol, left, right, extension))
                         appended += append_observations(data_dir, rows)['appended']
                     except (ValueError, KeyError, IndexError, httpx.HTTPError) as error:
-                        failures.append({**window, 'series': 'daily_bar', 'source': 'tencent', 'error': str(error)})
+                        stopped[source] = _failure_code(error)
+                        failures.append({**window, 'series': 'daily_bar', 'source': source, 'error': stopped[source]})
                     continue
                 factors = None
                 if not index:
@@ -267,17 +290,20 @@ def sync_daily_market(data_dir, *, symbols=DEFAULT_SYMBOLS, start='2020-01-02', 
                         factors = _factors(client, token, symbol, left, right)
                         appended += append_observations(data_dir, factors.values())['appended']
                     except (ValueError, KeyError, TypeError, InvalidOperation, httpx.HTTPError) as error:
-                        failures.append({**window, 'series': 'adjustment_factor', 'error': str(error)})
+                        stopped[source] = _failure_code(error)
+                        failures.append({**window, 'series': 'adjustment_factor', 'source': source, 'error': stopped[source]})
+                        continue
                 try:
                     rows = list(_bars(client, token, symbol, left, right, index=index, factors=factors, extension=extension))
                     appended += append_observations(data_dir, rows)['appended']
                 except (ValueError, KeyError, TypeError, InvalidOperation, httpx.HTTPError) as error:
-                    if symbol != '000300.SH':
-                        failures.append({**window, 'series': 'daily_bar', 'error': str(error)})
+                    stopped[source] = _failure_code(error)
+                    if symbol != '000300.SH' or isinstance(error, httpx.HTTPError):
+                        failures.append({**window, 'series': 'daily_bar', 'source': source, 'error': stopped[source]})
                         continue
                     rows = []
-                    fallbacks.append({**window, 'source': 'tencent', 'fuyao_error': str(error)})
-                if symbol == '000300.SH':
+                    fallbacks.append({**window, 'source': 'tencent', 'fuyao_error': stopped[source]})
+                if symbol == '000300.SH' and 'tencent' not in stopped:
                     seen = {row['trade_date'] for row in rows if row['series'] == 'daily_bar'}
                     for gap_start, gap_end in _ranges(left, right, seen, extension):
                         try:

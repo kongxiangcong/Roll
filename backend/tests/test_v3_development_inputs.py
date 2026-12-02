@@ -216,3 +216,16 @@ def test_development_applies_earlier_bar_revisions_only_at_later_signal_cutoffs(
     ]
     assert signals[days[72]]["market"]["status"] == "missing"
     assert signals[days[73]]["common_evaluable"]
+
+
+def test_development_for_another_symbol_keeps_its_own_frozen_inputs(tmp_path):
+    bank = "600036.SH"
+    snapshot = command(tmp_path, "market", "freeze", bank, "000300.SH", "--start", "2020-01-02",
+                       "--end", "2023-12-29", "--as-of", "2026-11-26T15:05:00+08:00")["snapshot_id"]
+    task = command(tmp_path, "research", "task", "development", "--symbol", bank, "--preset", PRESET,
+                   "--snapshot", snapshot)
+    manifest = command(tmp_path, "research", "task", "show", task["task_id"])["manifest"]
+    assert manifest["symbol"] == bank and bank in manifest["question"]
+    assert manifest["preset"] == command(tmp_path, "research", "task", "development-preset", "--symbol", bank)
+    assert manifest["preset"]["strategy"]["scope"]["symbols"] == [bank]
+    assert command(tmp_path, "research", "task", "development-verify", task["task_id"])["verified"]

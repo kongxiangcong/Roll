@@ -254,6 +254,7 @@ def test_concurrent_delivery_only_runs_one_executor(tmp_path, snapshot, monkeypa
 def test_retry_keeps_frozen_inputs_and_can_publish_earlier_attempt(tmp_path, snapshot):
     from datetime import UTC, datetime
     from pathlib import Path
+    from roll.v3.research_tasks import list_tasks
 
     path = material_file(tmp_path, "季报", excerpt="销售回款增加")
     cutoff = datetime.now(UTC).isoformat()
@@ -285,6 +286,11 @@ def test_retry_keeps_frozen_inputs_and_can_publish_earlier_attempt(tmp_path, sna
     assert dossier("--version", first["draft_version"]) == dossier() == published
     assert dossier("--draft", "--version", second["draft_version"]) == second_draft
     assert dossier("--version", second["draft_version"]) is None
+    task, = list_tasks(tmp_path, symbol=SYMBOL, kind="dossier")
+    assert task["awaiting_publication"]
+    run(["research", "publish", SYMBOL, second["draft_version"], "--reviewer", "研究者"], data_dir=tmp_path)
+    task, = list_tasks(tmp_path, symbol=SYMBOL, kind="dossier")
+    assert not task["awaiting_publication"]
 
 
 def test_manual_import_cannot_replace_a_task_owned_draft(tmp_path, snapshot):

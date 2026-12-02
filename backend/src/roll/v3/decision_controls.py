@@ -109,7 +109,22 @@ def carry_exit(db, data_dir, plan):
     if any(t["symbol"] == plan["symbol"] and t["status"] == "pending" for t in targets):
         return
     _insert_exit(db, plan["book_id"], plan["symbol"], plan["plan_id"], plan["current_quantity"],
-                 plan["research"], plan["published_at"])
+                 _exit_basis(plan), plan["published_at"])
+
+
+def _exit_basis(plan):
+    research = plan["research"]
+    subjective = plan.get("subjective_plan")
+    if not subjective:
+        return research
+    option = next((c for c in plan["candidates"] if c.get("subjective_version") == subjective["version"]), {})
+    basis = {"research": research, "subjective_version": subjective["version"], "subjective_plan": subjective,
+             "triggers": option.get("risk_exits", [])}
+    if research.get("thesis_status") == "broken" or any(
+        t["status"] and t["effect"] in {"risk_exit", "exit"} for t in research.get("triggers", ())
+    ):
+        basis["version"] = research["version"]
+    return basis
 
 
 def _insert_exit(db, book_id, symbol, plan_id, quantity, basis, clock):
@@ -150,6 +165,6 @@ def request_exit(data_dir, book_id, plan_id):
         quantity = sum(lot.quantity for lot in account.lots if lot.symbol == plan["symbol"])
         if not quantity:
             raise ValueError("当前已无该标的持仓")
-        _insert_exit(db, book_id, plan["symbol"], plan_id, quantity, {**plan["research"],
+        _insert_exit(db, book_id, plan["symbol"], plan_id, quantity, {**_exit_basis(plan),
                      "reason": "用户将失效预案持仓转入风险退出"}, clock)
         return next(t for t in exit_targets(data_dir, book_id, clock, db) if t["plan_id"] == plan_id)

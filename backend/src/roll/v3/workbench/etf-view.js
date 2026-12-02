@@ -165,18 +165,29 @@ export function renderEtfSummary(report, { selectTradeDate }) {
   );
 }
 
-function renderEtfSync(report, { api, refresh }, initial) {
+export function selectedEtfSync() {
+  const section = document.querySelector(".etf-sync[data-trade-date]");
+  if (!section) return null;
+  return { trade_date: section.dataset.tradeDate, basket_version: section.dataset.basketVersion,
+    refresh: section.querySelector("input").checked };
+}
+
+function renderEtfSync(report, { api, refresh, themeState }, initial) {
   const node = el("section", { class: "card etf-sync", "aria-label": "ETF 同步" });
   const controls = el("div", { class: "etf-sync-controls" });
   const statusArea = el("div", { class: "stack", role: "status", "aria-live": "polite" });
   const recheck = el("input", { type: "checkbox" });
-  const button = el("button", { type: "button", class: "btn btn-primary btn-sm", onclick: start }, "同步所选日 ETF");
-  controls.append(button, el("label", {}, recheck, "复查已有输入"));
+  recheck.checked = Boolean(themeState.recheck);
+  recheck.addEventListener("change", () => { themeState.recheck = recheck.checked; });
+  if (report.summary.expected_count) {
+    node.dataset.tradeDate = report.trade_date;
+    node.dataset.basketVersion = report.basket.version;
+  }
+  controls.append(el("label", {}, recheck, "复查已有输入"));
   node.append(controls, statusArea);
 
   function paint(status) {
     const busy = status.status === "running";
-    button.disabled = busy || !report.summary.expected_count;
     recheck.disabled = busy;
     const labels = {
       running: "后台同步中", done: "同步完成", partial: "部分同步完成", error: "同步失败", idle: "尚未同步 ETF",
@@ -200,19 +211,6 @@ function renderEtfSync(report, { api, refresh }, initial) {
         ))),
       ) : null,
     ].filter(Boolean));
-  }
-
-  async function start() {
-    button.disabled = true;
-    try {
-      const status = await api("/api/market/etf/sync", {
-        method: "POST", body: { trade_date: report.trade_date, basket_version: report.basket.version, refresh: recheck.checked },
-      });
-      paint(status);
-      schedule();
-    } catch (error) {
-      paint({ status: "error", error: error.message });
-    }
   }
 
   function schedule() {
@@ -461,8 +459,9 @@ export function renderEtfBasketReports(report, context, status, versions) {
         ? " · 披露时点重建，只有披露日的原件自上海时间次日零点可见" : null),
   ) : null;
   draw();
-  return el("div", { class: "stack" }, summary, selector, renderEtfReplay(context, report),
-    report.report_id ? null : renderEtfSync(report, context, status), display, renderDisclosureEvents(report.disclosures));
+  return el("div", { class: "stack" }, summary, display, selector,
+    report.report_id ? null : renderEtfSync(report, context, status), renderDisclosureEvents(report.disclosures),
+    renderEtfReplay(context, report));
 }
 
 export async function renderMarketEtf(context) {

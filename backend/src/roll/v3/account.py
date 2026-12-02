@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -13,6 +13,7 @@ from roll.v3.storage import SHANGHAI, database, instant, session_time
 
 
 CENT = Decimal("0.01")
+DEFAULT_BOOK_ROLES = {"real": False, "m0a-example": True}
 
 
 def _timestamp(value: str | datetime) -> str:
@@ -87,6 +88,20 @@ class PositionLot:
 
 
 @dataclass(frozen=True)
+class ScheduledOutflow:
+    outflow_id: str
+    purpose: str
+    due_date: str
+    amount: Decimal
+
+    def __post_init__(self):
+        date.fromisoformat(self.due_date)
+        object.__setattr__(self, "amount", _decimal(self.amount))
+        if not self.outflow_id.strip() or not self.purpose.strip() or not self.amount.is_finite() or self.amount <= 0:
+            raise ValueError("支出须有标识、用途和正金额")
+
+
+@dataclass(frozen=True)
 class RiskBudget:
     budget_id: str
     effective_at: str
@@ -98,14 +113,37 @@ class RiskBudget:
     expires_at: str | None = None
     funds_needed_at: str | None = None
     pause_conditions: tuple[str, ...] = ()
+    scheduled_outflows: tuple[ScheduledOutflow, ...] = ()
+    max_drawdown_amount: Decimal | None = None
+    max_drawdown_fraction: Decimal | None = None
+    monthly_contribution: Decimal | None = None
 
     def __post_init__(self):
+        outflows = tuple(item if isinstance(item, ScheduledOutflow) else ScheduledOutflow(**item)
+                         for item in self.scheduled_outflows)
+        if len({item.outflow_id for item in outflows}) != len(outflows):
+            raise ValueError("刚性支出标识重复")
+        object.__setattr__(self, "scheduled_outflows", outflows)
+        for field in ("max_drawdown_amount", "max_drawdown_fraction", "monthly_contribution"):
+            value = _decimal(getattr(self, field))
+            if value is not None and (not value.is_finite() or value < 0 or field == "max_drawdown_fraction" and value > 1):
+                raise ValueError("回撤金额、比例或月度参考无效")
+            object.__setattr__(self, field, value)
         for field in ("cash_reserve", "max_total_exposure", "max_symbol_exposure", "max_industry_exposure"):
             object.__setattr__(self, field, _decimal(getattr(self, field)))
         for field in ("effective_at", "known_at", "expires_at", "funds_needed_at"):
             if (value := getattr(self, field)) is not None:
                 object.__setattr__(self, field, _timestamp(value))
         object.__setattr__(self, "pause_conditions", tuple(self.pause_conditions))
+
+
+def _budget_payload(budget):
+    payload = asdict(budget)
+    # Preserve the original serialization and fingerprint when optional terms are unset.
+    for key in ("scheduled_outflows", "max_drawdown_amount", "max_drawdown_fraction", "monthly_contribution"):
+        if payload[key] is None or payload[key] == ():
+            del payload[key]
+    return payload
 
 
 @dataclass(frozen=True)
@@ -138,13 +176,33 @@ class AccountSnapshot:
     risk_budget: RiskBudget | None = None
     receivables: tuple[Receivable, ...] = ()
 
+    cash_flows: tuple[dict, ...] = ()
+
+    @property
+    def scheduled_balances(self):
+        paid = {}
+        for flow in self.cash_flows:
+            if key := flow.get("outflow_id"):
+                paid[key] = paid.get(key, Decimal(0)) - _decimal(flow["delta"])
+        return [asdict(item) | {"remaining": max(Decimal(0), item.amount - paid.get(item.outflow_id, 0))}
+                for item in self.risk_budget.scheduled_outflows] if self.risk_budget else []
+
+    @property
+    def unpaid_outflows(self):
+        return sum((item["remaining"] for item in self.scheduled_balances), Decimal(0))
+
     def known_sellable(self, symbol: str, session: date | str) -> int | None:
         quantities = [lot.sellable_quantity(session) for lot in self.lots if lot.symbol == symbol.upper()]
         confirmed = [quantity for quantity in quantities if quantity is not None]
         return sum(confirmed) if confirmed or not quantities else None
 
     def as_dict(self) -> dict:
-        result = json.loads(_encode(asdict(self)))
+        payload = asdict(self)
+        if not self.cash_flows:
+            del payload["cash_flows"]
+        if self.risk_budget:
+            payload["risk_budget"] = _budget_payload(self.risk_budget)
+        result = json.loads(_encode(payload))
         session = _trade_date(self.effective_at)
         result["known_sellable"] = {
             symbol: self.known_sellable(symbol, session) for symbol in sorted({lot.symbol for lot in self.lots})
@@ -235,6 +293,22 @@ def apply_fill(snapshot: AccountSnapshot, *, event_id, symbol, side, quantity, p
                    known_at=max(_timestamp(snapshot.known_at), effective_at))
 
 
+def _cash_payload(delta, broker_available_after=None, reason=None, outflow_id=None):
+    try:
+        delta = _decimal(delta)
+        available = _decimal(broker_available_after)
+    except InvalidOperation as error:
+        raise ValueError("资金流水金额无效") from error
+    if delta is None or not delta.is_finite() or available is not None and (not available.is_finite() or available < 0):
+        raise ValueError("资金流水金额或券商可用现金无效")
+    payload = {"delta": delta, "broker_available_after": available, "reason": reason}
+    if outflow_id is not None:
+        if not isinstance(outflow_id, str) or not outflow_id.strip() or delta >= 0:
+            raise ValueError("关联刚性支出须录入实际出金和支出标识")
+        payload["outflow_id"] = outflow_id
+    return payload
+
+
 def _apply_cash(snapshot, delta, broker_available_after):
     available = _decimal(broker_available_after)
     if available is None and snapshot.available_cash is not None:
@@ -316,6 +390,7 @@ def _project(book_id, effective_at, known_at, facts) -> AccountSnapshot:
 
     effective = _effective_payloads([{**dict(event), "payload": json.loads(event["payload"])} for event in facts[1:]])
 
+    cash_flows = []
     actions = {}
     for event in sorted(
         (event for event in facts[1:] if event["kind"] == "COMPANY_ACTION"),
@@ -340,7 +415,10 @@ def _project(book_id, effective_at, known_at, facts) -> AccountSnapshot:
         if event["kind"] == "FILL":
             snapshot = _apply_fill(snapshot, event["event_id"], event["effective_at"], payload)
         elif event["kind"] == "CASH":
-            snapshot = _apply_cash(snapshot, _decimal(payload["delta"]), payload["broker_available_after"])
+            delta = _decimal(payload["delta"])
+            snapshot = _apply_cash(snapshot, delta, payload["broker_available_after"])
+            cash_flows.append({"event_id": event["event_id"], "effective_at": event["effective_at"],
+                               "delta": str(delta), "outflow_id": payload.get("outflow_id")})
         elif event["kind"] == "SHARES":
             snapshot = replace(snapshot, lots=(*snapshot.lots, PositionLot(**payload["lot"])))
         elif action := action_events.get(event["event_id"]):
@@ -352,7 +430,7 @@ def _project(book_id, effective_at, known_at, facts) -> AccountSnapshot:
         elif event["kind"] == "ENTITLEMENT_POSTING":
             snapshot = _apply_entitlement_posting(snapshot, event, payload)
             posted.add((payload["action_key"], payload["kind"]))
-    return snapshot
+    return replace(snapshot, cash_flows=tuple(cash_flows))
 
 
 _SCHEMA = """
@@ -433,14 +511,29 @@ class AccountLedger:
             payload["receivables"] = [asdict(item) for item in receivables]
         return self._record(book_id, "baseline", "BASELINE", effective_at, known_at, source, None, payload)
 
-    def require_role(self, book_id, *, simulated):
+    def list_books(self) -> list[dict]:
+        with self._connection() as db:
+            rows = db.execute(
+                """SELECT book_id, source, payload FROM trade_log
+                   WHERE kind = 'BASELINE' AND book_id NOT LIKE 'review:%'
+                   ORDER BY CASE book_id WHEN 'real' THEN 0 WHEN 'm0a-example' THEN 1 ELSE 2 END, book_id"""
+            )
+            return [{"book_id": row["book_id"], "initialized": True,
+                     "simulated": _baseline_role(row["book_id"], row["source"], json.loads(row["payload"]))}
+                    for row in rows]
+
+    def baseline_role(self, book_id) -> bool | None:
         with self._connection() as db:
             row = db.execute(
                 "SELECT source, payload FROM trade_log WHERE book_id = ? AND event_id = 'baseline'", (book_id,),
             ).fetchone()
-        if row is None:
+        return _baseline_role(book_id, row["source"], json.loads(row["payload"])) if row else None
+
+    def require_role(self, book_id, *, simulated):
+        role = self.baseline_role(book_id)
+        if role is None:
             raise ValueError(f"账本 {book_id} 没有已知基线")
-        if _baseline_role(book_id, row["source"], json.loads(row["payload"])) != simulated:
+        if role != simulated:
             if simulated:
                 raise ValueError("模拟写入需要使用独立的模拟账本")
             raise ValueError("真实操作需要使用真实账本")
@@ -452,10 +545,8 @@ class AccountLedger:
         return self._record(book_id, event_id, "FILL", effective_at, known_at, source, plan_id, payload)
 
     def record_cash(self, book_id, *, event_id, delta, effective_at, known_at=None,
-                    broker_available_after=None, source="broker", plan_id=None, reason=None) -> str:
-        payload = {
-            "delta": _decimal(delta), "broker_available_after": _decimal(broker_available_after), "reason": reason,
-        }
+                    broker_available_after=None, source="broker", plan_id=None, reason=None, outflow_id=None) -> str:
+        payload = _cash_payload(delta, broker_available_after, reason, outflow_id)
         return self._record(book_id, event_id, "CASH", effective_at, known_at, source, plan_id, payload)
 
     def record_shares(self, book_id, *, event_id, lot: PositionLot, effective_at, known_at=None,
@@ -492,13 +583,18 @@ class AccountLedger:
             target = db.execute(
                 "SELECT * FROM trade_log WHERE book_id = ? AND event_id = ?", (book_id, target_event_id)
             ).fetchone()
-            if target is None or target["kind"] != "FILL":
-                raise ValueError(f"找不到可更正的成交 {target_event_id}")
+            if target is None or target["kind"] not in ("FILL", "CASH"):
+                raise ValueError(f"找不到可更正的成交或资金流水 {target_event_id}")
             if known_at < target["known_at"]:
                 raise ValueError("更正的获知时间不能早于原流水")
             if replacement is not None:
-                original = json.loads(target["payload"])
-                normalized = _fill_payload(**{**original, **replacement})
+                facts = self.trade_log(book_id, as_of=target["effective_at"], known_at=known_at)
+                original = _effective_payloads(facts)[target_event_id] or json.loads(target["payload"])
+                normalize = _fill_payload if target["kind"] == "FILL" else _cash_payload
+                try:
+                    normalized = normalize(**{**original, **replacement})
+                except TypeError as error:
+                    raise ValueError("更正内容含未知流水字段") from error
                 replacement = {key: normalized.get(key) for key in replacement}
             payload = {"target_event_id": target_event_id, "replacement": replacement, "reason": reason}
             return self._append(
@@ -551,9 +647,10 @@ class AccountLedger:
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
             (book_id, event_id, kind, effective_at, known_at, source, plan_id, encoded),
         )
-        if kind in {"FILL", "CORRECTION"}:
+        if kind in {"FILL", "CORRECTION"} or kind == "CASH" and payload["delta"] != 0:
             from roll.v3.plan import recalculate_candidates
-            recalculate_candidates(self.data_dir, db, book_id, effective_at, known_at, f"成交流水 {event_id}")
+            reason = {"CASH": "资金流水", "FILL": "成交流水", "CORRECTION": "流水更正"}[kind]
+            recalculate_candidates(self.data_dir, db, book_id, effective_at, known_at, f"{reason} {event_id}")
         return event_id
 
     def trade_log(self, book_id, *, as_of, known_at=None, plan_id=None) -> list[dict]:
@@ -574,25 +671,27 @@ class AccountLedger:
     def effective_fills(self, book_id, *, as_of, known_at=None, plan_id=None):
         """Return fill facts with the same visible corrections used for account snapshots."""
         facts = [event for event in self.trade_log(book_id, as_of=as_of, known_at=known_at, plan_id=plan_id)
-                 if event["kind"] in {"FILL", "CORRECTION"}]
+                 if event["kind"] in {"FILL", "CASH", "CORRECTION"}]
         effective = _effective_payloads(facts)
         return [{**event, "payload": effective[event["event_id"]]} for event in facts
                 if event["kind"] == "FILL" and effective[event["event_id"]] is not None]
 
     def set_risk_budget(self, book_id, *, budget_id, effective_at, cash_reserve, max_total_exposure,
                         max_symbol_exposure, max_industry_exposure, known_at=None, expires_at=None,
-                        funds_needed_at=None, pause_conditions=()) -> str:
+                        funds_needed_at=None, pause_conditions=(), scheduled_outflows=(), max_drawdown_amount=None,
+                        max_drawdown_fraction=None, monthly_contribution=None, recheck=False) -> str:
         budget = RiskBudget(
             budget_id, effective_at, known_at or datetime.now(timezone.utc), cash_reserve,
             max_total_exposure, max_symbol_exposure, max_industry_exposure,
-            expires_at, funds_needed_at, pause_conditions,
+            expires_at, funds_needed_at, pause_conditions, scheduled_outflows, max_drawdown_amount,
+            max_drawdown_fraction, monthly_contribution,
         )
         limits = (budget.max_total_exposure, budget.max_symbol_exposure, budget.max_industry_exposure)
         if budget.cash_reserve < 0 or any(not 0 <= limit <= 1 for limit in limits):
             raise ValueError("现金保留额须为非负数，仓位与集中度上限以 0 至 1 的比例填写")
         if budget.expires_at is not None and budget.expires_at <= budget.effective_at:
             raise ValueError("风险预算到期时间须晚于生效时间")
-        payload = asdict(budget)
+        payload = _budget_payload(budget)
         del payload["known_at"]
         encoded = _encode(payload)
         with self._connection(write=True) as db:
@@ -605,6 +704,10 @@ class AccountLedger:
                        VALUES (?, ?, ?, ?, ?)""",
                     (book_id, budget_id, budget.effective_at, budget.known_at, encoded),
                 )
+                if recheck and budget.effective_at <= budget.known_at:
+                    from roll.v3.plan import recalculate_candidates
+                    recalculate_candidates(self.data_dir, db, book_id, budget.effective_at, budget.known_at,
+                                           "风险预算调整")
             elif existing["payload"] != encoded:
                 raise ValueError(f"预算标识 {budget_id} 已存在，请用新版本")
         return budget_id
@@ -630,7 +733,11 @@ class AccountLedger:
                 if budget.expires_at is None or effective_at < budget.expires_at:
                     snapshot = replace(snapshot, risk_budget=budget)
             payload = asdict(snapshot)
+            if snapshot.risk_budget:
+                payload["risk_budget"] = _budget_payload(snapshot.risk_budget)
             del payload["snapshot_id"]
+            if not snapshot.cash_flows:
+                del payload["cash_flows"]
             if not snapshot.receivables:
                 del payload["receivables"]
             encoded = _encode(payload)
@@ -651,6 +758,7 @@ class AccountLedger:
         value = json.loads(row["payload"])
         value["cash"] = _decimal(value["cash"])
         value["available_cash"] = _decimal(value["available_cash"])
+        value["cash_flows"] = tuple(value.get("cash_flows", ()))
         value["lots"] = tuple(PositionLot(**lot) for lot in value["lots"])
         value["receivables"] = tuple(Receivable(**item) for item in value.get("receivables", ()))
         if value["risk_budget"] is not None:

@@ -1,4 +1,4 @@
-"""The Jiangxi Copper E0/E1 preset and its bounded development inputs."""
+"""The daily trend E0/E1 preset and its bounded development inputs."""
 
 from collections import Counter, defaultdict, deque
 from dataclasses import asdict, dataclass
@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from urllib.parse import urlsplit, urlunsplit
 
+from roll.v3.watchlist import display_name
 from roll.v3.experiment import company_action_changes, economic_action_gap, economic_terms_gap
 from roll.v3.market import (
     RECONSTRUCTED_RESEARCH, STRICT_HISTORICAL_AS_OF, get_snapshot, read_snapshot,
@@ -33,17 +34,17 @@ _PROVENANCE = (
 _SELECTION_STATES = {"usable", "missing", "not_visible", "unusable", "conflict", "withdrawn"}
 
 
-def development_preset(preset_id=PRESET_ID):
+def development_preset(preset_id=PRESET_ID, *, symbol="600362.SH"):
     """Return the fixed experiment rules available before seeing any result."""
     if preset_id != PRESET_ID:
         raise ValueError(f"未知开发实验预设 {preset_id}")
-    strategy, source = default_trend_definition()
+    strategy, source = default_trend_definition(symbol=symbol)
     protocol = {key: source[key] for key in (
         "family", "version", "strategy_version", "initial_cash_cny", "baselines", "costs", "decision_order",
     )}
     protocol["windows"] = {"development": source["windows"]["development"]}
     return {
-        "id": PRESET_ID, "symbol": "600362.SH", "strategy": strategy, "protocol": protocol,
+        "id": PRESET_ID, "symbol": strategy["scope"]["symbols"][0], "strategy": strategy, "protocol": protocol,
         "simulation_risk_budget": {"cash_reserve": "0", "max_total_exposure": "1",
                                    "max_symbol_exposure": "1", "max_industry_exposure": "1"},
         "e0": {"feature": "total_return_index", "parameters": strategy["parameters"], "entry_operator": ">"},
@@ -343,9 +344,9 @@ def _snapshot_audit(snapshot, witnessed):
     }
 
 
-def freeze_development_inputs(data_dir, snapshot_id, *, preset_id):
+def freeze_development_inputs(data_dir, snapshot_id, *, preset_id, symbol="600362.SH"):
     """Read the immutable DataSnapshot using only the preset window and daily phase cutoffs."""
-    preset = development_preset(preset_id)
+    preset = development_preset(preset_id, symbol=symbol)
     snapshot = get_snapshot(data_dir, snapshot_id)
     if snapshot["use_mode"] not in (RECONSTRUCTED_RESEARCH, STRICT_HISTORICAL_AS_OF):
         raise ValueError("开发实验需要重建研究或严格历史时点数据快照")
@@ -410,6 +411,6 @@ def public_manifest(inputs):
     """Describe the bounded experiment basis without loading general research or account inputs."""
     end = inputs.sample["nominal_window"]["end"]
     return {"kind": "development_experiment", "symbol": inputs.preset["symbol"],
-            "question": "沪深 300 入场条件改变了江西铜业趋势策略的哪些开发期结果？",
+            "question": f"沪深 300 入场条件改变了{display_name(inputs.preset['symbol'])}趋势策略的哪些开发期结果？",
             "as_of": utc_timestamp(session_time(end, 15, 5)), "snapshot_id": inputs.snapshot["snapshot_id"],
             "preset": inputs.preset, "snapshot": inputs.snapshot, "sample": inputs.sample, "input_ref": inputs.input_ref}

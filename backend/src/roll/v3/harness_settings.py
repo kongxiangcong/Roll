@@ -11,6 +11,7 @@ from roll.v3.storage import database
 class AcpProfile(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     image: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._/:@-]*$")
+    model_id: str | None = Field(None, min_length=1)
     network: str = Field("bridge", pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
     command: list[str] = Field(min_length=1)
     # Only the named provider credential is forwarded into the container.

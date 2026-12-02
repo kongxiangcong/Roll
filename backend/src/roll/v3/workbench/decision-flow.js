@@ -1,10 +1,15 @@
+import { planRequest } from "./book.js";
+import { ruleCandidates } from "./strategy-tracking.js";
+import { cashBreakdown, cashEventForm, drawdownBreakdown, personalBudgetFields } from "./account-budget.js";
+import { announcementReceipts } from "./announcement-receipts.js";
+import { revisionCard, reasonLabel } from "./plan-revision.js";
 import { el } from "./market-view.js";
 
 const labels = { question: "普通疑问", entry_condition: "入场硬条件", user_pause: "用户主动暂停" };
 const show = value => value == null ? "未知" : String(value);
 const ratio = value => value == null ? "未知" : (100 * Number(value)).toFixed(2) + "%";
 
-export function decisionFlow({ api, book, symbol, watchlist, notify, registrationId }) {
+export function decisionFlow({ api, book, simulated = false, symbol, watchlist, notify, registrationId, budgetAccount, initialConfirmedBuys = {} }) {
   const body = el("div", { class: "stack" });
   const status = el("div", { role: "status" });
   const input = el("input", { "aria-label": "比较标的", value: [...new Set([symbol, ...watchlist.map(s => s.symbol)])].join(" ") });
@@ -13,44 +18,112 @@ export function decisionFlow({ api, book, symbol, watchlist, notify, registratio
     type: "button", class: "btn btn-sm", disabled,
     onclick: async () => { try { await fn(); } catch (err) { notify(err.message, true); } },
   }, title);
-  const request = () => ({ book_id: book, symbols: input.value.trim().split(/[，,\s]+/).filter(Boolean) });
+  const request = () => planRequest(book, simulated, input.value.trim().split(/[，,\s]+/).filter(Boolean));
+
+  function renderConfirmedBuys(confirmedBuys, onRelease) {
+    return Object.entries(confirmedBuys || {}).map(([code, planId]) => {
+      let release;
+      const undo = button("撤销计划", async () => {
+        undo.disabled = true;
+        try {
+          release ??= { plan_id: planId, event_id: "release-" + planId + "-" + Date.now(), effective_at: new Date().toISOString() };
+          await post(`/api/account/${encodeURIComponent(book)}/release`, release);
+          await onRelease(card);
+          status.textContent = code + " 已撤销计划";
+        } finally { undo.disabled = false; }
+      });
+      const card = el("section", { class: "card home-row" }, el("strong", {}, code + " · 已确认"), undo);
+      return card;
+    });
+  }
+
+  body.append(...renderConfirmedBuys(initialConfirmedBuys, card => card.remove()));
 
   function draw(result) {
-    body.className = result.plans.length > 1 ? "grid-2" : "stack";
+    const rows = el("tbody", {});
+    const table = el("div", { class: "table-wrap" }, el("table", { class: "clean", "aria-label": "机会比较" },
+      el("thead", {}, el("tr", {}, ["标的", "股数", "拟占用", "止损损失", "操作"].map(name => el("th", {}, name)))), rows));
+    const compared = request();
     const selected = new Set();
     const confirmGroup = button("确认所选组合", async () => {
-      const updated = await post("/api/plans/confirm", { ...request(), confirm_symbols: [...selected] });
+      const updated = await post("/api/plans/confirm", { ...compared, confirm_symbols: [...selected] });
       draw(updated);
-      status.textContent = "已确认 " + updated.confirmed.map(p => p.plan_id).join("、");
+      status.textContent = "已确认 " + updated.confirmed.map(p => p.symbol).join("、");
     }, true);
-    body.replaceChildren(...result.plans.map(plan => {
+    body.replaceChildren(...renderConfirmedBuys(result.confirmed_buys, async () => {
+      draw(await post("/api/plans/compare", request()));
+    }), ...result.plans.map(plan => {
       const c = plan.comparison;
+      const canConfirm = c.confirmable && plan.confirmation_status !== "CONFIRMED";
       const a = c.account, r = c.risk, e = c.evidence, t = c.terms;
-      return el("section", { class: "card stack" }, el("strong", {}, plan.symbol),
-        el("p", {}, `账户与仓位 · 初始可分配 ¥${show(a.initial_cash)}，拟买 ${a.quantity} 股，占用 ¥${a.cash_reserved}。合并单股 ${ratio(a.symbol_weight_after)}、行业 ${ratio(a.industry_weight_after)}，上限余量 ¥${show(a.symbol_headroom)} / ¥${show(a.industry_headroom)}。`),
-        el("p", {}, `风险代价 · 合并止损损失 ${show(r.loss)} 元，占净值 ${ratio(r.loss_to_nav)}。止损距离 ${ratio(r.stop_distance_ratio)}，近期收盘价平均日波动 ${ratio(r.mean_absolute_daily_return)}（${show(r.daily_return_samples)} 个相邻交易日样本）。${r.gap || ""}`),
-        el("p", {}, `证据与验证 · 基本面门禁 ${show(e.research.fundamental_gate)}，依据 ${(e.research.evidence_refs || []).join("、") || "待补"}。行情日期 ${show(e.data_date)}。${e.market_gap || ""}`),
-        ...e.followups.map(f => el("p", {}, `${labels[f.kind]} · ${f.reason}`)),
-        !e.validation.length ? el("p", {}, "策略历史与前向样本均缺少可引用版本") : null,
-        ...e.validation.map(v => el("p", {}, `策略 ${v.strategy_version} · 历史 ${show(v.historical?.independent_run?.run_id)}，完成往返 ${show(v.historical_sample?.completed_round_trips)} 次，历史样本胜率 ${ratio(v.historical_sample?.win_rate)}，盈亏比 ${show(v.historical_sample?.profit_loss_ratio)} · 前向 ${show(v.forward?.signoff_id)}，样本 ${show(v.forward?.session_dates?.length)} 日 · ${v.coverage_gap.join("、")}`)),
-        el("p", {}, `预案条款 · 触发 ${show(t.trigger)} · ${show(t.entry_rule)}，参考价 ${show(t.reference_price)}，价格区间 ${show(t.price_range)}。有效至 ${t.valid_until}。退出 ${JSON.stringify(t.exit || plan.exit_conditions)}`),
-        ...(c.holding_exits || []).map(item => el("span", {}, item)),
-        !c.confirmable ? el("p", {}, c.blocking_reasons.join(" · ")) : null,
-        plan.changes?.action ? el("p", {}, `动作从 ${plan.changes.action.previous || "首版"} 变为 ${plan.action}，本版 ${plan.quantity} 股`) : null,
-        plan.plan_id ? el("p", {}, `修订 ${plan.revision} · ${plan.trigger_reason} · 行情截止 ${plan.market_as_of} · 账户获知 ${plan.account_known_at} · 替代 ${plan.replaces_plan_id || "首版"} · 当前版本 ${plan.plan_id}`) : null,
-        el("label", {}, el("input", { type: "checkbox", disabled: !c.confirmable, onchange: e => {
+      rows.append(el("tr", {}, el("th", { scope: "row" }, plan.symbol),
+        el("td", {}, show(a.quantity)), el("td", {}, "¥" + show(a.cash_reserved)), el("td", {}, show(r.loss)),
+        el("td", {}, el("label", {}, el("input", { type: "checkbox", disabled: !canConfirm, onchange: e => {
           if (e.target.checked) selected.add(plan.symbol); else selected.delete(plan.symbol);
           confirmGroup.disabled = selected.size === 0;
         } }), "组合选择 " + plan.symbol),
         button("确认 " + plan.symbol, async () => {
-          const updated = await post("/api/plans/confirm", { ...request(), confirm_symbols: [plan.symbol] });
+          const updated = await post("/api/plans/confirm", { ...compared, confirm_symbols: [plan.symbol] });
           draw(updated);
-          status.textContent = "已确认 " + updated.confirmed[0].plan_id;
-        }, !c.confirmable));
+          status.textContent = "已确认 " + updated.confirmed[0].symbol;
+        }, !canConfirm))));
+      return el("section", { class: "card stack" }, el("strong", {}, plan.symbol),
+        el("p", {}, `账户与仓位 · 初始可分配 ¥${show(a.initial_cash)}，拟买 ${a.quantity} 股，占用 ¥${a.cash_reserved}。合并单股 ${ratio(a.symbol_weight_after)}、行业 ${ratio(a.industry_weight_after)}，上限余量 ¥${show(a.symbol_headroom)} / ¥${show(a.industry_headroom)}。`),
+        el("p", {}, `风险代价 · 合并止损损失 ${show(r.loss)} 元，占净值 ${ratio(r.loss_to_nav)}。止损距离 ${ratio(r.stop_distance_ratio)}，近期收盘价平均日波动 ${ratio(r.mean_absolute_daily_return)}（${show(r.daily_return_samples)} 个相邻交易日样本）。${r.gap || ""}`),
+        drawdownBreakdown(c.drawdown),
+        el("p", {}, `研究状态 · 基本面 ${show(e.research.fundamental_gate)}，行情日期 ${show(e.data_date)}。${e.market_gap || ""}`),
+        ruleCandidates(plan),
+        ...e.followups.map(f => el("p", {}, `${labels[f.kind]} · ${f.reason}`)),
+        !e.validation.length ? el("p", {}, "策略历史与前向样本均缺少可引用版本") : null,
+        ...e.validation.map(v => v.source === "主观预案"
+          ? el("p", {}, `主观预案 · 人工设定 · ${v.confirmed_by} · ${plan.subjective_plan?.version || ""}`)
+          : el("p", {}, `策略 ${v.strategy_version} · 历史 ${show(v.historical?.independent_run?.run_id)}，完成往返 ${show(v.historical_sample?.completed_round_trips)} 次，历史样本胜率 ${ratio(v.historical_sample?.win_rate)}，盈亏比 ${show(v.historical_sample?.profit_loss_ratio)} · 前向 ${show(v.forward?.signoff_id)}，样本 ${show(v.forward?.session_dates?.length)} 日 · ${v.coverage_gap.join("、")}`)),
+        el("p", {}, `预案条款 · 触发 ${show(t.trigger)} · ${show(t.entry_rule)}，参考价 ${show(t.reference_price)}，价格区间 ${show(t.price_range)}。有效至 ${t.valid_until}。止损 ${show(t.stop_loss)}，止盈 ${show(t.take_profit)}`),
+        ...(plan.candidates || []).filter(item => item.source === "主观预案").map(item =>
+          el("p", {}, `主观预案 · ${item.selected ? "采用" : "排除"} · ${item.selection_reasons.map(reasonLabel).join("、")} · 执行限价 ${show(plan.limit_price)} · 止损 ${show(t.stop_loss)} · 止盈 ${show(t.take_profit)}`)),
+        ...(c.holding_exits || []).map(item => el("span", {}, item)),
+        !c.confirmable ? el("p", {}, c.blocking_reasons.join(" · ")) : null,
+        !plan.plan_id ? el("p", {}, "独立试算预览 · 买入候选确认后才占资") : null,
+        revisionCard(plan.revision_comparison || plan.active_revision_comparison, api, plan.followup_research));
     }));
-    if (result.plans.length > 1) body.append(confirmGroup);
-    const versions = Object.entries(result.current_executable_versions || {}).map(([s, id]) => s + " " + id);
-    status.textContent = [result.tradeoff, versions.length ? "当前可执行版本 " + versions.join("、") : null].filter(Boolean).join(" ");
+    if (result.plans.length > 1) body.prepend(confirmGroup);
+    if (result.plans.length) body.prepend(table);
+    status.textContent = result.tradeoff || "";
+  }
+
+  if (budgetAccount) {
+    const budget = budgetAccount.risk_budget;
+    const heading = el("h2", { class: "card-title" }, "机会比较与复核");
+    if (!budget) return el("section", { class: "card stack" }, heading, "当前账本尚无生效风险预算");
+    const fields = personalBudgetFields(budget);
+    const breakdown = el("div", { class: "stack" });
+    const accountUrl = "/api/account/" + encodeURIComponent(book);
+    async function refreshAccount() {
+      const { account_summary: account } = await api("/api/overview", { params: { book_id: book, include_watchlist: false } });
+      breakdown.replaceChildren(cashBreakdown(account), cashEventForm(account, async data => {
+        await post(accountUrl + "/cash", data);
+        await refreshAccount();
+      }, notify));
+    }
+    refreshAccount().catch(err => notify(err.message, true));
+    const save = el("button", { type: "submit", class: "btn btn-primary" }, "保存预算并重算");
+    const form = el("form", { class: "actions", onsubmit: async event => {
+      event.preventDefault();
+      save.disabled = true;
+      try {
+        const updated = await post("/api/account/" + encodeURIComponent(book) + "/cash-reserve",
+          { symbol, budget_id: budget.budget_id, ...fields.values() });
+        budget.budget_id = updated.budget_id;
+        input.value = [...new Set([symbol, ...updated.decision.plans.map(plan => plan.symbol)])].join(" ");
+        draw(updated.decision);
+        await refreshAccount();
+        notify("预算已生效");
+      } catch (err) { notify(err.message, true); }
+      finally { save.disabled = false; }
+    } }, fields.element, save);
+    return el("section", { class: "card stack" }, heading,
+      el("p", {}, book + " · " + symbol + " · 账户现金 ¥" + budgetAccount.cash), breakdown, form,
+      button("独立试算", async () => draw(await post("/api/plans/compare", request()))), status, body);
   }
 
   const question = el("input", { placeholder: "公告线索或跟进问题" });
@@ -68,9 +141,10 @@ export function decisionFlow({ api, book, symbol, watchlist, notify, registratio
     if (![title, source, reference, locator, excerpt].some(field => field.value.trim())) return [];
     const ref = reference.value.trim();
     return [{ title: title.value, source: source.value, locator: locator.value,
-      [/^https?:/.test(ref) ? "url" : "document_id"]: ref, excerpt: excerpt.value,
-      received_at: new Date().toISOString() }];
+      [/^https?:/.test(ref) ? "url" : "document_id"]: ref, excerpt: excerpt.value }];
   }
+  const announcements = announcementReceipts(api, symbol, book, registrationId, button, notify);
+  announcements.refresh().catch(err => notify(err.message, true));
   const controls = el("div", { class: "stack" });
   async function loadConditions() {
     const items = await api("/api/conditions/" + symbol, { params: { book_id: book } });
@@ -82,6 +156,40 @@ export function decisionFlow({ api, book, symbol, watchlist, notify, registratio
         await loadConditions();
       }))));
   }
+  const submitAnnouncement = button("发起公告跟进", async () => {
+    if (!question.value.trim()) throw Error("请填写待核对的公告线索");
+    const data = { book_id: book, question: question.value,
+      followup_kind: kind.value, user_pause: pause.checked, registration_id: registrationId, materials: materials() };
+    const signature = JSON.stringify(data);
+    const storageKey = "announcement:" + JSON.stringify([book, symbol, registrationId]);
+    let pending = JSON.parse(sessionStorage.getItem(storageKey));
+    if (pending?.signature !== signature) {
+      pending = { signature, key: Array.from(crypto.getRandomValues(new Uint32Array(4)),
+        n => n.toString(16).padStart(8, "0")).join("") };
+      sessionStorage.setItem(storageKey, JSON.stringify(pending));
+    }
+    submitAnnouncement.disabled = true;
+    try {
+      const item = await post(announcements.path, { ...data, submission_key: pending.key });
+      draw(item.decision);
+      const exit = item.decision.plans.find(p => p.symbol === symbol && p.action === "SELL" && p.quantity > 0);
+      const exitId = item.decision.current_executable_versions[symbol];
+      if (exit && exitId) {
+        body.append(button("进入可执行卖出（" + exit.quantity + " 股）", async () => {
+          const plan = await api("/api/plans/" + encodeURIComponent(exitId));
+          const form = accountEntry(api, book, symbol, notify, plan);
+          form.open = true;
+          form.querySelector('[aria-label="实际股数"]').value = exit.quantity;
+          body.append(form);
+        }));
+      }
+      await Promise.all([loadConditions(), announcements.refresh()]);
+      sessionStorage.removeItem(storageKey);
+      if (question.value === data.question) question.value = "";
+    } finally {
+      submitAnnouncement.disabled = false;
+    }
+  });
   return el("section", { class: "card stack" },
     el("h2", { class: "card-title" }, "机会比较与复核"), input,
     el("div", { class: "actions" },
@@ -89,12 +197,7 @@ export function decisionFlow({ api, book, symbol, watchlist, notify, registratio
       button("研究发布后重核", async () => draw(await post("/api/plans/recheck", request()))),
       button("今日都不动", () => { body.replaceChildren(); status.textContent = "已结束比较"; })),
     status, body, el("div", { class: "field-row" }, question, kind, el("label", {}, pause, "暂停新增风险")), materialForm,
-    el("div", { class: "actions" }, button("发起公告跟进", async () => {
-      if (!question.value.trim()) throw Error("请填写待核对的公告线索");
-      await post("/api/research/tasks", { symbol, book_id: book, question: question.value, basis: "announcement",
-        followup_kind: kind.value, user_pause: pause.checked, registration_id: registrationId, materials: materials() });
-      await loadConditions();
-    }), button("查看待核实事项", loadConditions)), controls);
+    el("div", { class: "actions" }, submitAnnouncement, button("查看待核实事项", loadConditions)), controls, announcements.root);
 }
 
 export function accountEntry(api, book, symbol, notify, plan = {}) {

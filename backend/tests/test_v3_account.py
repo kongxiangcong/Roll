@@ -176,3 +176,60 @@ def test_lowercase_baseline_and_fill_symbols_use_the_same_position(tmp_path, mon
         event for event in account(tmp_path, monkeypatch, "log", "--as-of", AFTER_FILL) if event["kind"] == "FILL"
     ]
     assert fill["payload"]["symbol"] == "600362.SH"
+
+
+def test_frozen_drawdown_peak_moves_with_cash_withdrawal(tmp_path):
+    from decimal import Decimal
+    from roll.v3.account import AccountLedger, PositionLot
+    from fastapi.testclient import TestClient
+    from roll.v3.market import append_observations
+    from roll.v3.web import create_app
+
+    ledger = AccountLedger(tmp_path)
+    first = "2026-11-26T16:00:00+08:00"
+    second = "2026-11-27T16:00:00+08:00"
+    symbol = "600362.SH"
+    ledger.initialize("real", cash=90000, effective_at=first, known_at=first,
+                      lots=[PositionLot("held", symbol, 1000, known_sellable=1000)])
+    ledger.set_risk_budget("real", budget_id="budget", cash_reserve=0, max_drawdown_amount=5000,
+                           max_total_exposure=1, max_symbol_exposure=1, max_industry_exposure=1,
+                           effective_at=first, known_at=first)
+    for at, price in [(first, "10"), (second, "8")]:
+        append_observations(tmp_path, [dict(series="daily_bar", symbol=symbol, trade_date=at[:10],
+            received_at=at, source="fixture", payload={"close": price, "trading_status": "trading"})])
+    with TestClient(create_app(tmp_path)) as api:
+        def compare(at):
+            response = api.post("/api/plans/compare", json={"symbols": [symbol], "as_of": at})
+            assert response.is_success, response.text
+            return response.json()["plans"][0]["comparison"]["drawdown"]
+
+        assert Decimal(compare(first)["peak"]) == 100000
+        ledger.record_cash("real", event_id="rent", delta="-3000", effective_at=second, known_at=second)
+        current = compare(second)
+        assert Decimal(current["peak"]) == 97000
+        assert Decimal(current["used"]) == 2000
+        assert [item["event_id"] for item in current["adjustments"]] == ["rent"]
+        assert compare(second) == current
+        assert Decimal(compare(first)["peak"]) == 100000
+
+
+def test_first_valuation_includes_verifiable_cash_opening(tmp_path):
+    from decimal import Decimal
+    from fastapi.testclient import TestClient
+    from roll.v3.account import AccountLedger
+    from roll.v3.market import append_observations
+    from roll.v3.web import create_app
+
+    ledger = AccountLedger(tmp_path)
+    opening = "2026-11-26T09:00:00+08:00"
+    close = "2026-11-27T16:00:00+08:00"
+    symbol = "600362.SH"
+    ledger.initialize("real", cash=100000, effective_at=opening, known_at=opening)
+    ledger.record_fill("real", symbol=symbol, side="BUY", quantity=1000, price=10, fee=5, event_id="buy",
+                       effective_at="2026-11-26T10:00:00+08:00", known_at=close)
+    append_observations(tmp_path, [dict(series="daily_bar", symbol=symbol, trade_date=close[:10],
+        received_at=close, source="fixture", payload={"close": "8", "trading_status": "trading"})])
+    with TestClient(create_app(tmp_path)) as api:
+        compared = api.post("/api/plans/compare", json={"symbols": [symbol], "as_of": close})
+        risk = compared.json()["plans"][0]["comparison"]["drawdown"]
+        assert Decimal(risk["peak"]) == 100000 and Decimal(risk["used"]) == 2005

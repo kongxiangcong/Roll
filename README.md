@@ -21,11 +21,16 @@ uv run --project backend --locked roll serve
 ```sh
 roll market sync 600362.SH 000300.SH 512400.SH --start 2020-01-02
 roll research sync-industry --start 2020-01-02
+roll research sync-industry --level-one --start 2025-12-01 --end 2025-12-31
 roll market import config/research/600362.SH/dividends.json
 roll market import config/research/600362.SH/2026q3-cashflow-observation.json
 ```
 
-扶摇同步读取环境变量 `FUYAO_API_KEY`。可用 `ROLL_ENV_FILE` 指向本机配置文件。沪深 300 的扶摇缺口走公共指数补源，512400.SH 同步公共原价。已有行情日期默认复用本地版本，`--refresh` 用来采集来源修订。申万同步使用系统 HTTPS 证书链，也可用 `--ca-file` 指定有效的 CA 文件。
+扶摇同步读取环境变量 `FUYAO_API_KEY`。可用 `ROLL_ENV_FILE` 指向本机配置文件。沪深 300 的扶摇缺口走公共指数补源，512400.SH 同步公共原价。已有行情日期默认复用本地版本，`--refresh` 用来采集来源修订。申万行业归属优先采用 `TUSHARE_TOKEN` 可取得的历史区间。统一同步按申万一级行业名录采集全部行业，自 2021-12-13 起逐交易日补库。来源回执列出缺少收盘和仅有部分行情字段的日期。配置 `INVESTODAY_API_KEY` 后，统一同步还会按供应商申万行业名录的指数代码映射补采完整日线。当前成分的归属依据为来源计入日期至采集日。直连申万官网时使用系统 HTTPS 信任库并补充该站所需的 GeoTrust 中间证书。如果缺少签发链，可从可信渠道取得含所需中间 CA 的 PEM 文件，将其路径设为 `ROLL_SHENWAN_CA_FILE` 后重试。统一同步、个股研究及来源核验共用这项配置；申万采集命令也可用 `--ca-file` 指定 CA 文件。
+
+使用 `--level-one` 可按区间补齐申万一级行业和沪深 300 行情，自动纳入计算首日涨跌所需的上一交易日。历史区间按实际取得时间入库。采集回执反映本次检查和取得的资料；指定历史截止时点的报告仍按当时可见版本读取。回执列出基准尚缺的交易日，以及各行业缺收盘或仅有部分字段的日期。工作台「市场 → 行业」可查看所选日期的有价数、可比数，展开行业详情的窗口缺项可见具体日期和补库命令。
+
+行业表的量额使用亿股、亿元。Investoday 的股、元除以一亿；申万 `trend` 日行情沿用原数值。两源对账样本为基础化工 801030.SI 在 2025-12-01、2026-11-26 的历史行情，两天的成交量与成交额比例均为一亿。未经核实的接口单位在单元格内保留来源口径及原值。
 
 用 `roll market freeze` 指定证券、区间、序列和用途，输出快照标识。以 `roll research export 600362.SH --snapshot ID` 获取冻结的多周期指标与覆盖。三种用途分别支持严格历史时点、显式假设下的历史重建，以及包含实际取得时间约束的日常运行。已冻结输出可离线读取。
 
@@ -35,7 +40,9 @@ roll market import config/research/600362.SH/2026q3-cashflow-observation.json
 
 ## 市场观察
 
-工作台从「市场」进入宽基 ETF、行业和观察池。宽基 ETF 支持按日期查看总额、指数组和逐基金贡献，金额按相邻交易日总份额之差乘当日单位净值计算。披露的汇金持仓及增持事件各自标注时间和范围；每日金额是篮子内全体持有人的估算净申赎额。
+工作台首页汇总盘后待办、持仓风险、账户可投入资金和观察池，可在账本卡片调整生活费预留。「研究」按标的进入个股研究、策略对照实验和历史回测。「交易与复盘」比较计划、确认占资并回到原登记核对实际执行与影子结果。
+
+从「市场」进入宽基 ETF、行业和观察池。宽基 ETF 支持按日期查看总额、指数组和逐基金贡献，金额按相邻交易日总份额之差乘当日单位净值计算。披露的汇金持仓及增持事件各自标注时间和范围；每日金额是篮子内全体持有人的估算净申赎额。
 
 CLI 可以先同步两只 ETF，再凭返回的快照标识离线复算。
 
@@ -46,7 +53,7 @@ roll market etf read SNAPSHOT_ID 510300.SH --date 2026-11-26
 
 份额读取沪深交易所日终统计，单位净值优先使用扶摇。份额和净值较日线异步发布，报表显示所属日、到齐数和缺项。历史同步按最长 32 个自然日一段进行。快照中的实际取得时间用于还原 Roll 当时可见的数据；补采历史资料可通过明确标识的重建方式阅读。
 
-需要重开同一份报表时，用「冻结当前报表」保存引用，或执行以下命令。
+需要重开同一份报表时，用「保存当前报表」保存，再从「已保存报表」按日期选择，或执行以下命令。
 
 ```sh
 roll market etf freeze-report --date 2026-11-26 --as-of 2026-11-26T20:00:00+08:00
@@ -78,6 +85,13 @@ roll market etf disclosures import backend/tests/fixtures/etf_disclosures_510300
 
 ## 前向复盘
 
+在「交易与复盘」展开「前向准备与待办」，核对所选账本的基线、预算、观察标的和策略版本。点击「盘后登记」后，预览整本账并确认当日登记。需要开盘撮合时，在原登记中导入次日及时取得的开盘证据，再结算影子账户。到期事项链接回各自的原登记，便于补齐实际回报和收盘估值。
+
+上线前先在隔离数据目录恢复一份 SQLite 备份，并用 `roll plan --plan-id ID` 重读冻结计划。真实账本首日同步、登记后，在下一交易日核对开收盘证据、实际回报以及影子现金和持仓的承接。该次运行可作为真实连续窗口的起点。
+
+内置交易日历覆盖至 2026 年底。交易所公布新年度安排后，可用 `roll market import` 导入官方核对后的全部开市日。每条记录使用 `series: calendar`、`symbol: CN`、开市日 `trade_date` 和官方公告的 `source_ref`，并保留来源、`received_at`、`available_at` 及 `available_evidence`。请从内置覆盖结束后的第一个开市日连续导入到需要核查的最后一个开市日。未核实的下一交易日会阻断登记。
+
+
 交互选择完成后，使用 `roll review register --confirmed-only --symbol 600362.SH --symbol 600150.SH` 登记本次候选。真实前向登记会沿用当时有效的已确认买入版本；两股都没选时，其买入机会保持待确认，资金预留为零。影子账户按其自身规则运行。确认后又出现修订版本时，用 `roll review outcome <登记编号> <股票> filled --plan-id <下单依据的计划编号>` 随成交回报明确关联版本。
 
 盘后用 `roll review register` 在同一次登记中冻结正式方案和独立影子方案。可用 `--strategy-version VERSION --price-only` 指定已冻结的量价候选供影子账户运行。用 `roll review settle REGISTRATION_ID` 结算已到期的影子方案，随后用 `roll review show REGISTRATION_ID` 对照原计划、模拟结果及实际执行。
@@ -88,6 +102,6 @@ roll market etf disclosures import backend/tests/fixtures/etf_disclosures_510300
 
 [工程验收与实测记录](.scratch/roll-v3-trading-pipeline/acceptance.md)
 
-`roll forward-window audit` 按交易所日历核对连续 20 个真实盘后登记日，列出待执行、已结算及异常。可以传入 `--start DATE --end DATE` 核对指定区间。窗口齐备后用 `roll forward-window signoff` 冻结验收回执，并用 `roll forward-window show SIGNOFF_ID` 重读。
+`roll forward-window audit` 按交易所日历核对连续 20 个真实盘后登记日，列出待执行、已结算及异常。首日登记前即可检查下一步。传入 `--start DATE --end DATE` 可核对指定区间，传入 `--strategy-version VERSION` 可查看该版本的独立历史实验和前向复核还缺哪些证据。窗口齐备后用 `roll forward-window signoff` 冻结验收回执，并用 `roll forward-window show SIGNOFF_ID` 重读。
 
 策略的独立前向评估用 `roll strategy forward-result VERSION SIGNOFF_ID VERDICT` 登记，要求该版本的真实影子结果已结算。历史验收及前向评估均通过后，用 `roll strategy admit VERSION` 显式发布准入。

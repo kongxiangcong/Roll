@@ -3,12 +3,12 @@ from datetime import date, time, timedelta
 from decimal import Decimal, InvalidOperation
 from itertools import groupby
 import math
-import threading
 
-from roll.market.calendar import extended_sessions, is_session, latest_session
+from roll.market.calendar import extended_sessions, is_session, latest_session, lookback_sessions
 from roll.v3.etf_observations import ETF_SELECTION_RULES
-from roll.v3.account import AccountLedger
+from roll.v3.account import DEFAULT_BOOK_ROLES, AccountLedger
 from roll.v3.market import DEFAULT_SOURCE_PRIORITY, LIVE_RUN, _SCHEMA as MARKET_SCHEMA, _choose, utc_timestamp
+from roll.v3.native_sync import NativeSyncRunner
 from roll.v3.market_sources import INDUSTRY_PROXY, sync_daily_market
 from roll.v3.plan import PlanLedger
 from roll.v3.research import ResearchDossiers
@@ -20,7 +20,6 @@ from roll.v3.watchlist import display_name, list_watchlist
 
 
 BENCHMARK_SYMBOL = "000300.SH"
-INDUSTRY_SYMBOL = "801055.SI"
 
 
 def _dec(value):
@@ -172,8 +171,61 @@ def _pool_members(data_dir, account):
     return names, list(dict.fromkeys([*names, *held]))
 
 
+def tracked_symbols(data_dir, *, book_id="real", as_of=None):
+    """Return the watchlist and symbols represented in the visible account."""
+    _, symbols = _pool_members(data_dir, _read_account(data_dir, book_id, instant(as_of)))
+    return symbols
+
+
 def _market_metrics(db, symbols, *, end, cutoff):
     return {symbol: _series_metrics(_latest_bars(db, symbol, end=end, cutoff=cutoff)) for symbol in symbols}
+
+
+def _industry_comparisons(db, symbols, day, cutoff):
+    from roll.v3.industry import _active_industries, _close, _visible_bars, _price_unit
+    from roll.v3.industry_sources import CLASSIFICATION
+
+    if not symbols or not day:
+        return {s: dict(symbol=None, name=None, relative=None, gap="缺少观察日行情") for s in symbols}
+    identities = {row["symbol"]: row["payload"] for row in _active_industries(db, day, cutoff)
+                  if row["payload"]["classification"] == CLASSIFICATION}
+    dates = lookback_sessions(day, 21, extended_sessions(db))
+    bars = _visible_bars(db, [*symbols, *identities], dates, cutoff) if dates else {}
+    result = {}
+    for stock in symbols:
+        versions = db.execute("""SELECT * FROM observation WHERE series='industry_membership'
+                              AND symbol=? AND trade_date<=? ORDER BY trade_date,item_id,source,seq""", (stock, day))
+        indices = set()
+        for _, group in groupby(versions, lambda r: (r["trade_date"], r["item_id"])):
+            row, _ = _choose(list(group), {"use_mode": LIVE_RUN, "source_priority": DEFAULT_SOURCE_PRIORITY}, cutoff)
+            if row and row["source_ref"]:
+                payload = row["payload"]
+                index = payload.get("index_symbol")
+                if (index in identities and payload.get("classification", CLASSIFICATION) == CLASSIFICATION
+                        and payload.get("level", 1) == 1 and payload.get("effective_start")
+                        and "effective_end" in payload
+                        and payload["effective_start"] <= day <= (payload["effective_end"] or day)):
+                    indices.add(index)
+        if len(indices) != 1:
+            result[stock] = dict(symbol=None, name=None, relative=None,
+                                 gap="一级行业归属冲突" if indices else "缺少有效一级行业归属")
+            continue
+        index = indices.pop()
+        relative = None
+        if len(dates) == 21 and dates[-1] == day and dates[0] >= identities[index]["effective_start"]:
+            def span_return(symbol):
+                window = [bars[symbol].get(d) for d in dates]
+                closes = [_close(row) for row in window]
+                if None not in closes and len({_price_unit(row["unit"]) for row in window}) == 1:
+                    return closes[-1] / closes[0] - 1
+                return None
+
+            stock_return, index_return = span_return(stock), span_return(index)
+            if stock_return is not None and index_return is not None:
+                relative = float(stock_return - index_return)
+        result[stock] = dict(symbol=index, name=identities[index]["name"], relative=relative,
+                             gap="缺少同期21个交易日可比行情" if relative is None else None)
+    return result
 
 
 def market_trade_dates(data_dir, *, as_of=None):
@@ -262,6 +314,7 @@ def _account_summary(account_snap, book_id, cutoff, watch_map, symbol_metrics):
             "unrealized_pnl": round(unrealized_pnl, 2) if unrealized_pnl is not None else None,
             "unrealized_pnl_pct": unrealized_pnl_pct,
             "risk_budget": {
+                "budget_id": budget.budget_id,
                 "cash_reserve": float(budget.cash_reserve),
                 "max_total_exposure": float(budget.max_total_exposure),
                 "max_symbol_exposure": float(budget.max_symbol_exposure),
@@ -286,10 +339,11 @@ def _watchlist_rows(data_dir, *, book_id, cutoff_iso, watch_map, ordered_symbols
     dossiers = ResearchDossiers(data_dir)
     plans = PlanLedger(data_dir)
     registry = StrategyRegistry(data_dir)
-    active_plans = plans.active(book_id)
+    active_plans = plans.active(book_id, release_cutoff=cutoff_iso)
     latest_plan_by_symbol = {}
     for item in active_plans:
-        latest_plan_by_symbol[item["symbol"]] = item
+        if item["published_at"] <= cutoff_iso:
+            latest_plan_by_symbol[item["symbol"]] = item
 
     watchlist_rows = []
     for symbol in ordered_symbols:
@@ -329,10 +383,6 @@ def _watchlist_rows(data_dir, *, book_id, cutoff_iso, watch_map, ordered_symbols
             (m["return_20d"] - benchmark_metrics["return_20d"])
             if (m["return_20d"] is not None and benchmark_metrics["return_20d"] is not None) else None
         )
-        rel_ind = (
-            (m["return_20d"] - industry_metrics["return_20d"])
-            if (m["return_20d"] is not None and industry_metrics["return_20d"] is not None) else None
-        )
         watchlist_rows.append({
             "symbol": symbol,
             "name": display_name(symbol, watch_map.get(symbol)),
@@ -342,13 +392,16 @@ def _watchlist_rows(data_dir, *, book_id, cutoff_iso, watch_map, ordered_symbols
             "change_pct": m["change_pct"],
             "holding_shares": shares,
             "position_ratio": pos_ratio,
-            "metrics": {**m, "rel_benchmark_20d": rel_bench, "rel_industry_20d": rel_ind},
+            "metrics": {**m, "rel_benchmark_20d": rel_bench, "rel_industry_20d": industry_metrics[symbol]["relative"]},
+            "industry": industry_metrics[symbol],
             "dossier": dossier_view,
             "latest_plan": {
                 "action": plan["action"],
                 "quantity": plan["quantity"],
                 "session": plan["session"],
                 "summary": _plain_plan_summary(plan),
+                "confirmation_status": plan.get("confirmation_status"),
+                "current": plan["valid_until"] > cutoff_iso,
             } if plan else None,
             "strategy": {
                 "total": len(strategies),
@@ -380,6 +433,7 @@ def build_market_watchlist(data_dir, *, book_id="real", trade_date=None, as_of=N
     end = cutoff.date().isoformat()
     account = _read_account(data_dir, book_id, cutoff)
     watch_map, symbols = _pool_members(data_dir, account)
+    observed_day = trade_date or market_trade_dates(data_dir, as_of=cutoff)["latest_trade_date"]
     with database(data_dir) as db:
         ensure_schema(db, MARKET_SCHEMA)
         if trade_date:
@@ -387,26 +441,26 @@ def build_market_watchlist(data_dir, *, book_id="real", trade_date=None, as_of=N
             last_closed, _ = latest_session(db, cutoff.date() - timedelta(days=cutoff.time() < time(15)))
             if day > last_closed or not is_session(day, extended_sessions(db)):
                 raise ValueError("请选择已收盘的交易日")
-        market_symbols = tuple(dict.fromkeys([BENCHMARK_SYMBOL, INDUSTRY_SYMBOL, *symbols]))
+        market_symbols = tuple(dict.fromkeys([BENCHMARK_SYMBOL, *symbols]))
         current = _market_metrics(db, market_symbols, end=end, cutoff=cutoff_iso)
         metrics = (
             _market_metrics(db, market_symbols, end=trade_date, cutoff=cutoff_iso)
             if trade_date and trade_date != end else current
         )
 
+        comparisons = _industry_comparisons(db, symbols, observed_day, cutoff_iso)
+
     account_summary, holdings = _account_summary(account, book_id, cutoff, watch_map, current)
     positions = _position_data(symbols, account_summary, holdings, current)
     return {
-        "trade_date": trade_date or max(
-            (m["trade_date"] for m in metrics.values() if m["trade_date"]), default=None,
-        ),
+        "trade_date": observed_day,
         "watchlist_as_of": utc_timestamp(now),
         "account_as_of": account.effective_at if account else None,
         "book_id": book_id,
         "rows": _watchlist_rows(
             data_dir, book_id=book_id, cutoff_iso=cutoff_iso, watch_map=watch_map, ordered_symbols=symbols,
             symbol_metrics=metrics, position_data=positions, benchmark_metrics=metrics[BENCHMARK_SYMBOL],
-            industry_metrics=metrics[INDUSTRY_SYMBOL],
+            industry_metrics=comparisons,
         ),
     }
 
@@ -416,25 +470,29 @@ def build_overview(data_dir, *, book_id="real", as_of=None, include_watchlist=Tr
     cutoff_iso = utc_timestamp(cutoff)
     account = _read_account(data_dir, book_id, cutoff)
     watch_map, ordered_symbols = _pool_members(data_dir, account)
+    latest_trade_date = market_trade_dates(data_dir, as_of=cutoff)["latest_trade_date"]
     with database(data_dir) as db:
         ensure_schema(db, MARKET_SCHEMA)
         metrics = _market_metrics(
-            db, tuple(dict.fromkeys([BENCHMARK_SYMBOL, INDUSTRY_PROXY, INDUSTRY_SYMBOL, *ordered_symbols])),
+            db, tuple(dict.fromkeys([BENCHMARK_SYMBOL, *ordered_symbols])),
             end=cutoff.date().isoformat(), cutoff=cutoff_iso,
         )
-    latest_trade_date = max((m["trade_date"] for m in metrics.values() if m["trade_date"]), default=None)
+        comparisons = _industry_comparisons(db, ordered_symbols, latest_trade_date, cutoff_iso) if include_watchlist else {}
     account_summary, holdings = _account_summary(account, book_id, cutoff, watch_map, metrics)
+    role = AccountLedger(data_dir).baseline_role(book_id)
+    account_summary["simulated"] = role if role is not None else DEFAULT_BOOK_ROLES.get(book_id, False)
     if account:
-        summary = PlanLedger(data_dir).commitment_summary(book_id, as_of=cutoff)
+        summary = PlanLedger(data_dir).commitment_summary(book_id, as_of=cutoff, include_confirmed_buys=True)
         account_summary.update({field: summary[field] for field in (
-            "cash_available_to_allocate", "remaining_commitment", "broker_frozen_offset")})
+            "cash_available_to_allocate", "remaining_commitment", "broker_frozen_offset", "net_commitment",
+            "unpaid_outflows", "reserve_total", "scheduled_outflows", "cash_contributions")})
     watchlist_rows = []
     if include_watchlist:
         positions = _position_data(ordered_symbols, account_summary, holdings, metrics, unavailable=0.0)
         watchlist_rows = _watchlist_rows(
             data_dir, book_id=book_id, cutoff_iso=cutoff_iso, watch_map=watch_map, ordered_symbols=ordered_symbols,
             symbol_metrics=metrics, position_data=positions,
-            benchmark_metrics=metrics[BENCHMARK_SYMBOL], industry_metrics=metrics[INDUSTRY_SYMBOL],
+            benchmark_metrics=metrics[BENCHMARK_SYMBOL], industry_metrics=comparisons,
         )
 
     # Review todos (concise actionable reminders)
@@ -485,12 +543,11 @@ def build_overview(data_dir, *, book_id="real", as_of=None, include_watchlist=Tr
         "as_of": cutoff_iso,
         "market_env": {
             "benchmark": {"symbol": BENCHMARK_SYMBOL, "name": "沪深 300", **metrics[BENCHMARK_SYMBOL]},
-            "sector_etf": {"symbol": INDUSTRY_PROXY, "name": "有色金属 ETF", **metrics[INDUSTRY_PROXY]},
-            "industry": {"symbol": INDUSTRY_SYMBOL, "name": "申万工业金属", **metrics[INDUSTRY_SYMBOL]},
             "sentiment": None,
             "broad_etf_flow": None,
         },
         "account_summary": account_summary,
+        "confirmed_buys": summary["confirmed_buys"] if account else {},
         "watchlist": watchlist_rows,
         "review_todos": todos[:4],
         "risk_exits": [t for t in targets if t["status"] == "pending"],
@@ -498,24 +555,22 @@ def build_overview(data_dir, *, book_id="real", as_of=None, include_watchlist=Tr
     }
 
 
-class MarketSyncRunner:
-    """Non-blocking daily market sync runner that never invokes any research harness."""
+class MarketSyncRunner(NativeSyncRunner):
+    """Non-blocking daily market acquisition."""
 
     def __init__(self, data_dir, *, sync_fn=sync_daily_market):
         self.data_dir = data_dir
         self._sync_fn = sync_fn
-        self._lock = threading.Lock()
+        super().__init__()
         self._state = {
             "status": "idle", "last_synced_at": None, "appended": 0,
             "symbols": [], "error": None,
         }
 
-    def status(self):
+    def start(self, symbols=None, *, start="2020-01-02", refresh=False, on_complete=None):
         with self._lock:
-            return dict(self._state)
-
-    def start(self, symbols=None, *, start="2020-01-02", refresh=False):
-        with self._lock:
+            if on_complete:
+                self._on_complete.append(on_complete)
             if self._state["status"] == "running":
                 return dict(self._state)
             chosen = list(dict.fromkeys([
@@ -531,24 +586,13 @@ class MarketSyncRunner:
         def _worker():
             try:
                 result = self._sync_fn(self.data_dir, symbols=chosen, start=start, refresh=refresh)
-                with self._lock:
-                    self._state = {
-                        "status": "done",
-                        "last_synced_at": utc_timestamp(None),
-                        "appended": result.get("appended", 0),
-                        "symbols": chosen,
-                        "error": None if not result.get("failures") else f"{len(result['failures'])} 项区间未拉取成功",
-                    }
+                final = {
+                    "status": "done", "last_synced_at": utc_timestamp(None), "appended": result.get("appended", 0),
+                    "error": None if not result.get("failures") else f"{len(result['failures'])} 项区间未拉取成功",
+                }
             except Exception as error:
-                with self._lock:
-                    self._state = {
-                        "status": "error",
-                        "last_synced_at": self._state["last_synced_at"],
-                        "appended": 0,
-                        "symbols": chosen,
-                        "error": str(error),
-                    }
+                final = {"status": "error", "error": str(error)}
+            self._finish(final)
 
-        thread = threading.Thread(target=_worker, name="roll-market-sync", daemon=True)
-        thread.start()
+        self._start_worker(_worker, "roll-market-sync")
         return self.status()

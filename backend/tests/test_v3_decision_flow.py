@@ -28,10 +28,10 @@ def clock(monkeypatch):
     return value
 
 
-def publish(path, version, thesis, gate="pass", extra=""):
+def publish(path, version, thesis, gate="pass", extra="", valid_until="2026-12-20T00:00:00+08:00"):
     dossiers = ResearchDossiers(path)
     dossiers.import_draft(SYMBOL, f"""---
-valid_until: "2026-12-20T00:00:00+08:00"
+valid_until: "{valid_until}"
 fundamental_gate: {gate}
 thesis_status: {thesis}
 evidence:
@@ -274,3 +274,49 @@ def test_existing_exit_plan_is_adopted_without_rewriting_old_revision(tmp_path, 
         target, = exit_targets(tmp_path, "real")
         assert target["plan_id"] == legacy["plan_id"] and target["remaining_quantity"] == 100
     assert PlanLedger(tmp_path).read(legacy["plan_id"]) == legacy
+
+
+def test_tracking_and_production_plans_require_the_symbols_own_admission(tmp_path, clock):
+    from roll.v3.market import utc_timestamp
+    from roll.v3.strategy import StrategyRegistry, _append_event
+
+    bank = "600036.SH"
+    copper_version = _seed_trend(tmp_path, "real", "paper")
+    bank_version = StrategyRegistry(tmp_path).freeze_default(symbol=bank, fast=1, slow=2, frozen_at=CUTOFF)["strategy"]["version"]
+    with storage.database(tmp_path, write=True) as db:
+        _append_event(db, copper_version, "admitted", utc_timestamp(CUTOFF), {"forward_signoff_id": "fixture"})
+
+    published = publish(tmp_path, "copper", "intact", extra="strategy_whitelist: [daily-trend]")
+    dossiers = ResearchDossiers(tmp_path)
+    dossiers.import_draft(bank, published["markdown"], version="bank")
+    dossiers.publish(bank, "bank", "演练研究者")
+
+    append_observations(tmp_path, [
+        dict(series="daily_bar", symbol=bank, trade_date=day, source="fixture", received_at=f"{day}T15:05:00+08:00",
+             payload={"close": close, "prior_close": "10", "pre_close": "10", "trading_status": "trading"})
+        for day, close in (("2026-11-26", "10"), ("2026-11-27", "11"))
+    ])
+    with TestClient(create_app(tmp_path)) as api:
+        api.post("/api/watchlist", json={"symbol": bank}).raise_for_status()
+        copper = {"mode": "plan", "strategy_version": copper_version}
+        api.put(f"/api/watchlist/{SYMBOL}/tracking", json=copper).raise_for_status()
+        for version in (copper_version, bank_version):
+            denied = api.put(f"/api/watchlist/{bank}/tracking", json={**copper, "strategy_version": version})
+            assert denied.is_client_error and "已准入" in denied.json()["detail"]
+        tracked = {item["symbol"]: item for item in api.get("/api/watchlist").json()}
+        assert tracked[SYMBOL]["strategy_version"] == copper_version
+        assert tracked[bank]["tracking_mode"] == "observe"
+        frozen, = api.get(f"/api/strategies/{bank}").json()
+        assert frozen["strategy"]["version"] == bank_version
+        assert frozen["simulation_eligible"] and not frozen["production_eligible"]
+        plan = api.post("/api/plans/preview", json={"symbols": [SYMBOL, bank]}).json()
+        plans = {p["symbol"]: p for p in plan["plans"]}
+        assert plans[SYMBOL]["action"] == "BUY" and plans[SYMBOL]["strategy_version"] == copper_version
+        assert plans[bank]["action"] == "WATCH"
+        candidate, = plans[bank]["candidates"]
+        assert candidate["strategy_version"] == bank_version
+        assert "STRATEGY_NOT_ADMITTED" in candidate["selection_reasons"]
+        simulated, = api.post("/api/plans/preview", json={
+            "symbols": [bank], "book_id": "paper", "simulated": True, "strategy_versions": [bank_version],
+        }).json()["plans"]
+        assert simulated["action"] == "BUY" and simulated["strategy_version"] == bank_version

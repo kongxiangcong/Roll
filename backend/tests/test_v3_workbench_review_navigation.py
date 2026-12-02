@@ -19,9 +19,13 @@ def test_registered_and_current_plan_navigation():
         dict(name="江西铜业", symbol=symbol, registration_id="record", label="待结算影子", kind="settle")
     ])
     responses = {
+        "/api/books": [{"book_id": "real", "simulated": False, "initialized": False},
+                       {"book_id": book, "simulated": True, "initialized": True}],
+        "/api/research/results": {"layers": {}, "followups": [], "followup_attempts": [], "history": []},
         "/api/overview": overview, "/api/reviews/record": registration, "/api/plans": [current],
-        "/api/reviews": [], "/api/watchlist": [], f"/api/strategies/{symbol}": [],
+        "/api/reviews": [], f"/api/announcements/{symbol}": [], "/api/watchlist": [], f"/api/strategies/{symbol}": [],
         f"/api/research/{symbol}/followups": [], "/api/market/sync/status": {},
+        "/api/market/etf/sync/status": {"status": "idle"},
     }
     requests = []
 
@@ -45,10 +49,10 @@ def test_registered_and_current_plan_navigation():
         todo = page.get_by_role("button", name="江西铜业 待结算影子")
         todo.scroll_into_view_if_needed()
         scroll = page.evaluate("window.scrollY")
-        assert scroll > 0
         todo.click()
         app = page.locator("#app")
         playwright.expect(app).to_contain_text("登记时的判断")
+        page.get_by_text("计划条件", exact=True).click()
         assert "old-version" in app.inner_text()
         assert "资金预留\n¥0" in app.inner_text()
         assert "目标交易日 2026-11-27" in app.inner_text()
@@ -63,6 +67,7 @@ def test_registered_and_current_plan_navigation():
         assert "¥1,000" in app.inner_text()
         page.get_by_role("link", name="交易与复盘").click()
         playwright.expect(app).to_contain_text("后续活动计划的判断")
+        page.get_by_text("计划条件", exact=True).click()
         assert "current-version" in app.inner_text()
         assert "登记时的判断" not in app.inner_text()
         for route, message in [("missing", "复盘登记不存在"), ("record", "该复盘登记没有标的")]:

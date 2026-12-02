@@ -1,7 +1,9 @@
 """Background workbench adapter for the local ETF market sync."""
 
+from contextlib import nullcontext
 from datetime import date, time, timedelta
-import threading
+
+import httpx
 
 from roll.market.calendar import extended_sessions, is_session, latest_session
 from roll.v3.etf_basket import member_applies
@@ -10,6 +12,7 @@ from roll.v3.etf_history import read_index_candles
 from roll.v3.etf_sources import sync_etf_market
 from roll.v3.market import LIVE_RUN, prepare_snapshot, utc_timestamp
 from roll.v3.market_sources import sync_daily_market
+from roll.v3.native_sync import NativeSyncRunner
 from roll.v3.overview import BENCHMARK_SYMBOL
 from roll.v3.storage import database, instant
 
@@ -38,7 +41,7 @@ def _index_availability(data_dir, symbols, day):
         )}
 
 
-def _sync_indexes(data_dir, requested, day, refresh):
+def _sync_indexes(data_dir, requested, day, refresh, **options):
     symbols = sorted({symbol for symbol in requested.values() if symbol})
     available = _index_availability(data_dir, symbols, day)
     pending = [symbol for symbol in symbols if refresh or symbol not in available]
@@ -47,7 +50,7 @@ def _sync_indexes(data_dir, requested, day, refresh):
     if pending:
         try:
             result = sync_daily_market(data_dir, symbols=pending, indices=pending, start=day, end=day,
-                                       refresh=True)
+                                       refresh=True, **options)
             errors = {item['symbol']: item for item in result['failures']}
             appended = result['appended']
         except (OSError, ValueError) as error:
@@ -69,20 +72,17 @@ def _sync_indexes(data_dir, requested, day, refresh):
     return appended, failures, fields
 
 
-class EtfSyncRunner:
-    def __init__(self, data_dir):
+class EtfSyncRunner(NativeSyncRunner):
+    def __init__(self, data_dir, *, transport=None):
+        self.transport = transport
         self._data_dir = data_dir
-        self._lock = threading.Lock()
+        super().__init__()
         self._state = {
             'status': 'idle', 'trade_date': None, 'basket_version': None, 'last_synced_at': None,
             'appended': 0, 'error': None, 'fields': {}, 'failures': [],
         }
 
-    def status(self):
-        with self._lock:
-            return dict(self._state)
-
-    def start(self, *, trade_date, basket_version=FIXED_BASKET_VERSION, refresh=False):
+    def start(self, *, trade_date, basket_version=FIXED_BASKET_VERSION, refresh=False, on_complete=None):
         day = date.fromisoformat(trade_date)
         now = instant()
         with database(self._data_dir) as db:
@@ -97,6 +97,8 @@ class EtfSyncRunner:
         requested_indexes = _requested_indexes(applicable)
         index_status = {'expected': len(requested_indexes), 'completed': 0, 'failed': 0, 'succeeded': 0}
         with self._lock:
+            if on_complete:
+                self._on_complete.append(on_complete)
             if self._state['status'] == 'running':
                 return dict(self._state)
             self._state.update(status='running', trade_date=trade_date, basket_version=basket_version,
@@ -109,24 +111,22 @@ class EtfSyncRunner:
 
         def worker():
             try:
-                result = sync_etf_market(self._data_dir, symbols=chosen, start=trade_date, end=trade_date,
-                                         refresh=refresh, on_progress=progress)
-                appended, index_failures, index_fields = _sync_indexes(
-                    self._data_dir, requested_indexes, trade_date, refresh,
-                )
+                with (httpx.Client(transport=self.transport) if self.transport is not None else nullcontext()) as client:
+                    options = {"client": client} if client is not None else {}
+                    result = sync_etf_market(self._data_dir, symbols=chosen, start=trade_date, end=trade_date,
+                                             refresh=refresh, on_progress=progress, **options)
+                    appended, index_failures, index_fields = _sync_indexes(
+                        self._data_dir, requested_indexes, trade_date, refresh, **options,
+                    )
                 failures = [*result['failures'], *index_failures]
                 fields = {**result['fields'], 'daily_bar': index_fields}
                 succeeded = any(field['succeeded'] for field in fields.values())
                 status = 'done' if not failures else 'partial' if succeeded else 'error'
-                with self._lock:
-                    self._state.update(
-                        status=status, last_synced_at=utc_timestamp(None),
-                        appended=result['appended'] + appended, fields=fields, failures=failures,
-                        error=f'{len(failures)} 项未取得可用数据' if failures else None,
-                    )
+                final = dict(status=status, last_synced_at=utc_timestamp(None), appended=result['appended'] + appended,
+                             fields=fields, failures=failures, error=f'{len(failures)} 项未取得可用数据' if failures else None)
             except Exception as error:
-                with self._lock:
-                    self._state.update(status='error', error=str(error))
+                final = dict(status='error', error=str(error))
+            self._finish(final)
 
-        threading.Thread(target=worker, name='roll-etf-sync', daemon=True).start()
+        self._start_worker(worker, 'roll-etf-sync')
         return started

@@ -1,6 +1,8 @@
 import argparse
 import json
 
+import pytest
+
 from roll.v3.market_cli import register as register_market
 from roll.v3.storage import sessions
 from roll.v3.strategy_cli import register as register_strategy
@@ -72,12 +74,18 @@ def load(data_dir, rows, start, end, at, *, symbols=("600362.SH",)):
                    "--as-of", at)["snapshot_id"]
 
 
-def test_experiment_runs_continuous_paths_and_reconstructs_the_same_result_offline(tmp_path):
+@pytest.mark.parametrize("symbol", ["600362.SH", "600036.SH"])
+def test_experiment_runs_continuous_paths_and_reconstructs_the_same_result_offline(tmp_path, symbol):
     rows, start, end, at = fixture(tmp_path)
-    snapshot = load(tmp_path, rows, start, end, at)
-    version = command(tmp_path, "strategy", "freeze", "--fast", "1", "--slow", "2",
+    snapshot = load(tmp_path, [dict(item, symbol=symbol) for item in rows], start, end, at, symbols=[symbol])
+    version = command(tmp_path, "strategy", "freeze", "--symbol", symbol, "--fast", "1", "--slow", "2",
                       "--acceptance-end", end, "--at", at)["strategy"]["version"]
     result = command(tmp_path, "experiment", "run", version, snapshot, "--at", at)
+    if symbol == "600362.SH":
+        # Frozen report from the pre-stage-C engine (23f129a), including each daily trace.
+        assert result["report_id"] == "experiment-result-06152912bf98153051d118962edff2e4bc6cd59ac772503af5aaa92a28df4e45"
+    assert result["configuration"]["symbol"] == symbol
+    assert result["configuration"]["market_snapshot"]["snapshot_id"] == snapshot
     assert result["verdict"] == "insufficient"
     assert result["independent"] is True
     assert result["coverage"]["path_gaps"] == []
@@ -115,6 +123,7 @@ def test_experiment_runs_continuous_paths_and_reconstructs_the_same_result_offli
     # A correction appended after the freeze may change a later snapshot only.
     corrected = row(start, "daily_open", "09:30", {"open": "9.5", "pre_close": "10",
                                                      "prior_close": "10", "trading_status": "trading"})
+    corrected["symbol"] = symbol
     incoming = tmp_path / "correction.json"
     incoming.write_text(json.dumps([corrected]), encoding="utf-8")
     assert command(tmp_path, "market", "import", str(incoming))["appended"] == 1
@@ -183,3 +192,14 @@ def test_development_robustness_preserves_the_frozen_run_and_reads_no_acceptance
     assert report["market_regimes"]["unknown"]["trend"]["days"] == 967
     assert command(tmp_path, "strategy", "show", version, "--as-of", at) == original
     assert command(tmp_path, "experiment", "show", result["report_id"]) == result
+
+
+def test_cross_symbol_snapshot_is_rejected_before_binding_the_experiment_run(tmp_path):
+    at = "2026-11-26T15:05:00+08:00"
+    bank = command(tmp_path, "strategy", "freeze", "--symbol", "600036.SH", "--at", at)["strategy"]["version"]
+    copper_snapshot = command(tmp_path, "market", "freeze", "600362.SH", "--start", "2020-01-02",
+                              "--end", "2026-11-25", "--as-of", at)["snapshot_id"]
+    with pytest.raises(ValueError, match="标的"):
+        command(tmp_path, "experiment", "run", bank, copper_snapshot, "--run-id", "bank-run", "--at", at)
+    with pytest.raises(ValueError, match="没有实验运行"):
+        command(tmp_path, "experiment", "show", "bank-run")

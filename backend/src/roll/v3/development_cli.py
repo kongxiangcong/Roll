@@ -8,9 +8,11 @@ from roll.v3.development_replay import (
 
 
 def register_development_commands(commands):
-    preset = commands.add_parser("development-preset", help="查看有版本的江西铜业 E0/E1 开发预设")
-    preset.set_defaults(handler=lambda args, data_dir: development_preset())
-    run = commands.add_parser("development", help="用冻结快照发起江西铜业 E0/E1 开发实验任务")
+    preset = commands.add_parser("development-preset", help="查看有版本的趋势 E0/E1 开发预设")
+    preset.add_argument("--symbol", default="600362.SH")
+    preset.set_defaults(handler=lambda args, data_dir: development_preset(symbol=args.symbol))
+    run = commands.add_parser("development", help="用冻结快照发起趋势 E0/E1 开发实验任务")
+    run.add_argument("--symbol", default="600362.SH")
     run.add_argument("--preset", choices=(PRESET_ID,), required=True)
     run.add_argument("--snapshot", required=True, help="本地冻结数据快照 ID")
     from roll.v3.research_tasks import add_executor_options
@@ -41,7 +43,7 @@ def register_development_commands(commands):
 def _run(args, data_dir):
     from roll.v3.research_tasks import start_task
 
-    manifest, receipt = prepare_development(data_dir, args.snapshot, preset_id=args.preset)
+    manifest, receipt = prepare_development(data_dir, args.snapshot, preset_id=args.preset, symbol=args.symbol)
     return start_task(data_dir, manifest, executor_name=args.executor, timeout=args.timeout,
                       development_receipt=receipt)
 

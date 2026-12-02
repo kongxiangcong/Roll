@@ -53,11 +53,21 @@ LAST_NOTICE_DAY = date(2026, 12, 31)
 
 
 def extended_sessions(db):
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='market_inputs'").fetchone():
-        return frozenset()
-    return frozenset(r[0] for r in db.execute(
-        "SELECT trade_date FROM market_inputs WHERE series='calendar' AND symbol='CN' AND trade_date>?",
-        (LAST_NOTICE_DAY.isoformat(),)))
+    tables = {r[0] for r in db.execute(
+        "SELECT name FROM sqlite_master WHERE name IN ('market_inputs', 'observation')")}
+    dates = set()
+    if 'market_inputs' in tables:
+        dates.update(r[0] for r in db.execute(
+            "SELECT trade_date FROM market_inputs WHERE series='calendar' AND symbol='CN' AND trade_date>?",
+            (LAST_NOTICE_DAY.isoformat(),)))
+    if 'observation' in tables:
+        dates.update(r[0] for r in db.execute("""
+            SELECT trade_date FROM observation
+            WHERE series='calendar' AND symbol='CN' AND trade_date>? AND source_ref <> ''
+              AND available_evidence <> '' AND quality='usable' AND NOT withdrawn AND NOT reconstruction_only
+              AND NOT EXISTS (SELECT 1 FROM observation newer WHERE newer.supersedes_seq=observation.seq)
+        """, (LAST_NOTICE_DAY.isoformat(),)))
+    return frozenset(dates)
 
 
 def latest_session(db, cutoff_day):
@@ -85,3 +95,16 @@ def is_session(day: date, extension=None) -> bool:
             return day.isoformat() in extension
         raise ValueError(f"缺少 {year} 年交易日历")
     return day.weekday() < 5 and not any(start <= day.isoformat() <= end for start, end in ranges)
+
+
+def lookback_sessions(end, count, extension=()):
+    """Return up to count registered exchange sessions ending on or before end."""
+    day = date.fromisoformat(end)
+    days = []
+    while len(days) < count:
+        if is_session(day, extension=extension):
+            days.append(day.isoformat())
+        day -= timedelta(days=1)
+        if day.year < 2013:
+            break
+    return days[::-1]

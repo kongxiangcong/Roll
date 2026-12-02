@@ -159,7 +159,7 @@ def _price_limit_rate(opening, board, session):
     return Decimal("0.10")
 
 
-def affordable_quantity(symbol, session, price, max_quantity, cash, rules=ExecutionRules()) -> int:
+def affordable_quantity(symbol, session, price, max_quantity, cash, rules=ExecutionRules(), *, unit_cost=None) -> int:
     price = Decimal(str(price))
     cash = Decimal(str(cash))
     board = _board(symbol, date.fromisoformat(str(session)))
@@ -168,7 +168,7 @@ def affordable_quantity(symbol, session, price, max_quantity, cash, rules=Execut
     quantities = _buy_quantities(board, max_quantity, rules)
 
     def cost(quantity):
-        return price * quantity + estimate_fees(symbol, session, "BUY", price, quantity, rules)
+        return (price if unit_cost is None else unit_cost) * quantity + estimate_fees(symbol, session, "BUY", price, quantity, rules)
 
     index = bisect_right(quantities, cash, key=cost)
     return quantities[index - 1] if index else 0
@@ -195,9 +195,9 @@ def sellable_order_quantity(symbol, session, quantity, lots, rules=ExecutionRule
 
 
 def execute(intent: ExecutionIntent, opening: OpeningQuote | None, account: AccountSnapshot,
-            rules: ExecutionRules = ExecutionRules()) -> ExecutionResult:
+            rules: ExecutionRules = ExecutionRules(), *, session=None) -> ExecutionResult:
     """Evaluate one intent on its next exchange session, returning the projected account."""
-    session = execution_session(intent)
+    session = date.fromisoformat(str(session)) if session else execution_session(intent)
     day = str(session)
     effective_at = session_time(session, 9, 30)
 

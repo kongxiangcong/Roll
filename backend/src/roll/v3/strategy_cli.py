@@ -5,7 +5,7 @@ from roll.v3.strategy import StrategyRegistry, replay_signals
 
 def _freeze(args, data_dir):
     return StrategyRegistry(data_dir).freeze_default(
-        fast=args.fast, slow=args.slow, frozen_at=args.at,
+        symbol=args.symbol, fast=args.fast, slow=args.slow, frozen_at=args.at,
         acceptance_start=args.acceptance_start, acceptance_end=args.acceptance_end,
     )
 
@@ -62,6 +62,7 @@ def register(subparsers):
     actions = strategy.add_subparsers(required=True)
 
     freeze = actions.add_parser("freeze", help="冻结趋势实验协议及策略规格")
+    freeze.add_argument("--symbol", default="600362.SH")
     freeze.add_argument("--fast", type=int, default=20)
     freeze.add_argument("--slow", type=int, default=60)
     freeze.add_argument("--at")
@@ -84,7 +85,7 @@ def register(subparsers):
     replay = actions.add_parser("replay", help="按交易日读取冻结行情并计算趋势信号")
     replay.add_argument("version")
     replay.add_argument("snapshot_id")
-    replay.add_argument("--symbol", default="600362.SH")
+    replay.add_argument("--symbol", help="默认使用冻结策略的标的")
     replay.add_argument("--start", required=True)
     replay.add_argument("--end", required=True)
     replay.set_defaults(handler=_replay)

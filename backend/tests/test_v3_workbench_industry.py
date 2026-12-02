@@ -139,3 +139,20 @@ def test_industry_accepts_scalar_price_units_from_generic_market_import(tmp_path
     assert response.is_success, response.text
     row, = response.json()["groups"][0]["rows"]
     assert row["relative_percentage_points"] == 3
+
+
+def test_browser_explains_missing_benchmark_and_displays_verified_turnover(tmp_path):
+    from playwright.sync_api import expect
+    from workbench_browser import workbench_browser
+
+    rows = [row for row in json.loads(CAPTURE.read_text()) if row["symbol"] != "000300.SH"]
+    _import_rows(tmp_path, rows)
+    with workbench_browser(create_app(tmp_path, clock=lambda: CLOCK)) as (page, _):
+        page.goto("http://roll.test/#market/industry")
+        expect(page.get_by_text("当日行情 1 · 可比 0")).to_be_visible()
+        table = page.get_by_role("table", name="一级行业量价")
+        expect(table.get_by_text("40.26 亿股")).to_be_visible()
+        expect(table.get_by_text("605.19 亿元")).to_be_visible()
+        page.get_by_text("查看 20 个交易日的缺项").click()
+        expect(page.get_by_text("2026-11-26 缺少沪深 300收盘").last).to_be_visible()
+        expect(page.locator("code", has_text="sync-industry --level-one")).to_be_visible()

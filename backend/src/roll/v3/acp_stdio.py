@@ -1,5 +1,6 @@
 """One ACP v1 turn over JSON-RPC stdio, run inside Roll's process supervisor."""
 import json
+import os
 import re
 import subprocess
 import sys
@@ -50,10 +51,14 @@ def turn(agent, prompt):
                                      "clientInfo": {"name": "roll", "version": "3"}})
     if init["protocolVersion"] != 1:
         raise ValueError("unsupported ACP version")
-    session_id = request(2, "session/new", {"cwd": "/tmp", "mcpServers": []})["sessionId"]
+    session = request(2, "session/new", {"cwd": "/tmp", "mcpServers": []})
+    session_id = session["sessionId"]
     if not isinstance(session_id, str) or not session_id:
         raise ValueError("missing session")
-    result = request(3, "session/prompt", {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt}]})
+    model_id = os.environ.get("ROLL_ACP_MODEL_ID")
+    if model_id and (session.get("models") or {}).get("currentModelId") != model_id:
+        request(3, "session/set_model", {"sessionId": session_id, "modelId": model_id})
+    result = request(4, "session/prompt", {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt}]})
     if result.get("stopReason") != "end_turn":
         raise RuntimeError("ACP turn incomplete")
     version = (init.get("agentInfo") or {}).get("version")

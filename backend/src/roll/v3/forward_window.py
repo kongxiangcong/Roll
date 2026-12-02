@@ -4,9 +4,11 @@ from datetime import date, timedelta
 from hashlib import sha256
 import json
 
-from roll.market.calendar import LAST_NOTICE_DAY, SSE_HISTORICAL_HOLIDAYS
+from roll.market.calendar import LAST_NOTICE_DAY, SSE_HISTORICAL_HOLIDAYS, extended_sessions
+from roll.v3.account import AccountLedger
 from roll.v3.market import utc_timestamp
 from roll.v3.review import DecisionLedger
+from roll.v3.strategy import StrategyRegistry
 from roll.v3.storage import database, ensure_schema, instant, json_text, session_time, sessions
 
 
@@ -44,11 +46,13 @@ def _audit(data_dir, book_id, start, end, clock, db):
         by_date[record["decision_date"]].append(record)
     if start is None:
         start = date.fromisoformat(records[0]["decision_date"]) if records else end
-    coverage = start >= _FIRST_NOTICE_DAY and end <= LAST_NOTICE_DAY
+    extension = extended_sessions(db)
+    known_through = max(LAST_NOTICE_DAY, date.fromisoformat(max(extension)) if extension else LAST_NOTICE_DAY)
+    coverage = start >= _FIRST_NOTICE_DAY and end <= known_through
 
     days = []
     streak = 0
-    for day in sessions(max(start, _FIRST_NOTICE_DAY).isoformat(), min(end, LAST_NOTICE_DAY).isoformat()):
+    for day in sessions(max(start, _FIRST_NOTICE_DAY).isoformat(), min(end, known_through).isoformat(), extension):
         registrations = by_date[day]
         live = next((record for record in registrations if record["mode"] == "live"), None)
         excluded = [
@@ -66,7 +70,7 @@ def _audit(data_dir, book_id, start, end, clock, db):
         "milestone": "M0b", "book_id": book_id, "as_of": utc_timestamp(clock),
         "status": "ready" if ready else "pending", "required_sessions": REQUIRED_SESSIONS,
         "consecutive_live_sessions": streak,
-        "calendar_known_through": LAST_NOTICE_DAY.isoformat(), "calendar_coverage_complete": coverage,
+        "calendar_known_through": known_through.isoformat(), "calendar_coverage_complete": coverage,
         "missing_live_dates": [entry["decision_date"] for entry in days if entry["registration_id"] is None],
         "window": candidate, "sessions": days,
     }
@@ -163,10 +167,57 @@ def _candidate(days):
     }
 
 
-def audit(data_dir, *, book_id="real", start=None, end=None):
+def audit(data_dir, *, book_id="real", start=None, end=None, strategy_version=None, as_of=None):
     with database(data_dir) as db:
         db.execute("BEGIN")
-        return _audit(data_dir, book_id, start, end, instant(), db)
+        clock = instant(as_of)
+        report = _audit(data_dir, book_id, start, end, clock, db)
+        days = report["sessions"]
+        report["blocking_issues"] = [item for day in days for item in day.get("blocking_issues", [])]
+        report["pending_results"] = [item for day in days for item in day.get("pending_results", [])]
+        ensure_schema(db, _SCHEMA)
+        candidate = report["window"]
+        signed = _signed(db, _signoff_id(candidate)) if candidate else None
+        report["signoff_id"] = signed["signoff_id"] if signed and signed["signed_off_at"] <= report["as_of"] else None
+        if strategy_version:
+            report["strategy_review"] = _strategy_review(data_dir, strategy_version, report, start, end, db)
+        report["next_action"] = _next_action(report, clock)
+        if report["next_action"] == "review register":
+            try:
+                ledger = AccountLedger(data_dir, db=db)
+                ledger.require_role(book_id, simulated=False)
+                ledger.snapshot(book_id, as_of=clock)
+            except ValueError as exc:
+                report["next_action"] = "confirm_real_account_baseline"
+                report["blocking_issues"].append(_issue(clock.date().isoformat(), str(exc)))
+        db.rollback()  # Reads against an empty book can initialize lazy schemas.
+        return report
+
+
+def _next_action(report, clock):
+    if not report["calendar_coverage_complete"]:
+        return "verify_exchange_calendar"
+    if clock.date().isoformat() in report["missing_live_dates"]:
+        if clock.date().isoformat() >= report["calendar_known_through"]:
+            return "verify_exchange_calendar"
+        return "review register"
+    if report["status"] == "ready" and not report["signoff_id"]:
+        return "forward-window signoff"
+    strategy = report.get("strategy_review")
+    if strategy and strategy["status"] == "ready" and (
+        not strategy["forward_review"] or strategy["forward_review"]["signoff_id"] != strategy["signoff_id"]
+    ):
+        return "strategy forward-result"
+    if report["blocking_issues"]:
+        reason = report["blocking_issues"][0]["reason"]
+        if reason == "ACTUAL_OUTCOME_MISSING":
+            return "review outcome"
+        if reason in {"SHADOW_OPENING_MISSING", "SHADOW_CLOSING_MISSING"}:
+            return "review settle"
+        if reason in {"SHADOW_CLOSE_MARK_MISSING", "MISSING_OPENING", "MISSING_REFERENCE_CLOSE"}:
+            return "sync_market_data"
+        return "check_shadow_inputs"
+    return "wait_for_next_session"
 
 
 def signoff(data_dir, *, book_id="real", start=None, end=None):
@@ -177,7 +228,7 @@ def signoff(data_dir, *, book_id="real", start=None, end=None):
         candidate = report["window"]
         if candidate is None:
             raise ValueError("M0b 签收需要连续 20 个真实交易日")
-        signoff_id = sha256(json_text(candidate["registration_ids"]).encode()).hexdigest()
+        signoff_id = _signoff_id(candidate)
         ensure_schema(db, _SCHEMA)
         if original := _signed(db, signoff_id):
             return original
@@ -214,15 +265,17 @@ def strategy_evidence(data_dir, signoff_id, *, version, symbols, minimum, as_of,
     dates = [record["decision_date"] for record in records]
     ids = [record["registration_id"] for record in records]
     shadow_books = {record["shadow_book_id"] for record in records}
-    if (len(records) < minimum or dates != list(sessions(window["start"], window["end"]))
+    if (len(records) < minimum or dates != list(sessions(window["start"], window["end"], extended_sessions(db)))
             or ids != window["registration_ids"] or len(shadow_books) != 1):
         raise ValueError(f"前向复核须有至少 {minimum} 个连续且已签收的真实前向交易日")
     required_symbols = set(symbols)
     for record in records:
         day = record["decision_date"]
         plans = {entry["symbol"]: entry for entry in record["plans"]}
-        if version not in record["strategy_versions"] or not required_symbols <= plans.keys():
-            raise ValueError(f"{day} 未登记该策略版本的完整影子计划")
+        if missing := sorted(required_symbols - plans.keys()):
+            raise ValueError(f"{day} 未登记该策略版本所需标的 {', '.join(missing)} 的影子计划")
+        if version not in record["strategy_versions"]:
+            raise ValueError(f"{day} 未登记该策略版本 {version} 的影子计划")
         if not record["shadow_closing"] or record["shadow_closing"]["missing_marks"]:
             raise ValueError(f"{day} 的影子收盘结果尚未结算或缺少估值")
         for symbol in symbols:
@@ -238,6 +291,40 @@ def strategy_evidence(data_dir, signoff_id, *, version, symbols, minimum, as_of,
     return {
         "signoff_id": signoff_id, "session_dates": dates, "registration_ids": ids,
         "shadow_book_id": next(iter(shadow_books)), "first_decision_at": records[0]["decision_at"],
+    }
+
+
+def _signoff_id(candidate):
+    return sha256(json_text(candidate["registration_ids"]).encode()).hexdigest()
+
+
+def _strategy_review(data_dir, version, report, start, end, db):
+    registry = StrategyRegistry(data_dir)
+    cutoff = report["as_of"]
+    entry = registry.get(version, cutoff, db=db)
+    if entry is None:
+        raise ValueError(f"该时点没有策略版本 {version}")
+    rows = db.execute("""
+        SELECT signoff_id FROM m0b_signoff
+        WHERE json_extract(payload, '$.book_id') = ?
+          AND json_extract(payload, '$.signed_off_at') <= ?
+          AND json_extract(payload, '$.window.start') >= ?
+          AND json_extract(payload, '$.window.end') <= ?
+        ORDER BY json_extract(payload, '$.window.end') DESC
+    """, (report["book_id"], cutoff, start or "", end or "9999-12-31"))
+    signoff_ids = [row["signoff_id"] for row in rows]
+    selected = None
+    for signoff_id in signoff_ids or [None]:
+        _, gaps = registry.forward_evidence(entry, signoff_id, cutoff, db)
+        if selected is None or not gaps:
+            selected, reasons = signoff_id, gaps
+        if not gaps:
+            break
+    return {
+        "version": version, "symbols": entry["scope"]["symbols"], "frozen_at": entry["frozen_at"],
+        "independent_run": entry["acceptance"]["independent_run"], "signoff_id": selected,
+        "forward_review": entry["forward_review"], "status": "pending" if reasons else "ready",
+        "blocking_reasons": reasons,
     }
 
 

@@ -211,7 +211,15 @@ def test_strategy_forward_result_requires_the_signed_version_and_due_shadow_resu
         trading_clock(day)
         requested = other_version if not version_matched and day == TWENTY_SESSIONS[-1] else version
         last = run(("review", "register", "--strategy-version", requested, "--price-only"), data_dir=tmp_path)
+    args = ("forward-window", "audit", "--strategy-version", version, "--end", TWENTY_SESSIONS[-1])
+    unsigned = run(args, data_dir=tmp_path)
+    assert unsigned["status"] == "ready"
+    assert unsigned["next_action"] == "forward-window signoff"
+    assert unsigned["strategy_review"]["status"] == "pending"
     signoff = window(tmp_path, "signoff")
+    waiting = run(args, data_dir=tmp_path)
+    assert waiting["signoff_id"] == signoff["signoff_id"]
+    assert waiting["strategy_review"]["status"] == "pending"
     verdict = ("strategy", "forward-result", version, signoff["signoff_id"], "pass")
 
     if version_matched:
@@ -221,11 +229,17 @@ def test_strategy_forward_result_requires_the_signed_version_and_due_shadow_resu
     run(("review", "settle", last["registration_id"]), data_dir=tmp_path)
     recorded_at = "2026-11-05T16:00:00+08:00"
 
+    matured = run(args, data_dir=tmp_path)
+    assert matured == run(args, data_dir=tmp_path)
+    assert matured["strategy_review"]["forward_review"] is None
     if not version_matched:
+        assert "策略版本" in matured["strategy_review"]["blocking_reasons"][0]
         with pytest.raises(ValueError, match="策略版本"):
             run((*verdict, "--at", recorded_at), data_dir=tmp_path)
         return
 
+    assert matured["strategy_review"]["status"] == "ready"
+    assert matured["next_action"] == "strategy forward-result"
     evaluated = run((*verdict, "--at", recorded_at), data_dir=tmp_path)
     assert evaluated["status"] == "accepted"
     assert evaluated["production_eligible"] is False
@@ -234,3 +248,147 @@ def test_strategy_forward_result_requires_the_signed_version_and_due_shadow_resu
     assert evaluated["forward_review"]["signoff_id"] == signoff["signoff_id"]
     assert evaluated == run((*verdict, "--at", recorded_at), data_dir=tmp_path)
     assert run(("strategy", "admit", version, "--at", recorded_at), data_dir=tmp_path)["production_eligible"]
+
+    bank = "600036.SH"
+    bank_version = run(("strategy", "freeze", "--symbol", bank, "--at", accepted_at,
+                        "--acceptance-end", "2026-09-30"), data_dir=tmp_path)["strategy"]["version"]
+    bank_snapshot = run(("market", "freeze", bank, "--start", "2020-01-02", "--end", "2026-09-30",
+                         "--series", "daily_bar", "--series", "adjustment_factor", "--as-of", accepted_at),
+                        data_dir=tmp_path)
+    run(("strategy", "open-acceptance", bank_version, bank_snapshot["snapshot_id"], "bank-history",
+         "--at", accepted_at), data_dir=tmp_path)
+    StrategyRegistry(tmp_path).record_historical_result(
+        bank_version, run_id="bank-history", verdict="pass", evidence_ref="bank-report", recorded_at=accepted_at,
+    )
+    mismatch = run(("forward-window", "audit", "--strategy-version", bank_version), data_dir=tmp_path)
+    assert bank in mismatch["strategy_review"]["blocking_reasons"][0]
+    with pytest.raises(ValueError, match="未登记该策略版本"):
+        run(("strategy", "forward-result", bank_version, signoff["signoff_id"], "pass", "--at", recorded_at),
+            data_dir=tmp_path)
+    with pytest.raises(ValueError, match="前向"):
+        run(("strategy", "admit", bank_version, "--at", recorded_at), data_dir=tmp_path)
+
+
+def test_audit_guides_first_registration_and_surfaces_due_results(tmp_path, trading_clock):
+    trading_clock("2026-11-02")
+    first = run(("forward-window", "audit"), data_dir=tmp_path)
+    assert first["next_action"] == "review register"
+    assert first["consecutive_live_sessions"] == 0
+    assert first["required_sessions"] == 20
+    assert first["missing_live_dates"] == ["2026-11-02"]
+    assert first["blocking_issues"] == first["pending_results"] == []
+    run(("review", "register"), data_dir=tmp_path)
+    observed = run(("forward-window", "audit"), data_dir=tmp_path)
+    assert observed["next_action"] == "wait_for_next_session"
+    assert {item["reason"] for item in observed["pending_results"]} == {
+        "ACTUAL_OUTCOME_PENDING", "SHADOW_OPENING_PENDING", "SHADOW_CLOSING_PENDING",
+    }
+    trading_clock("2026-11-03", "10:00")
+    due = run(("forward-window", "audit"), data_dir=tmp_path)
+    assert due["next_action"] == "review settle"
+    assert due["blocking_issues"][0]["reason"] == "SHADOW_OPENING_MISSING"
+    assert due["consecutive_live_sessions"] == 1
+    assert run(("forward-window", "audit"), data_dir=tmp_path) == due
+
+
+def test_audit_identifies_due_mark_for_the_held_symbol(tmp_path, trading_clock, monkeypatch):
+    trading_clock("2026-11-02")
+    shares = {
+        "event_id": "held-shares", "effective_at": "2026-11-02T15:00:00+08:00",
+        "known_at": "2026-11-02T15:00:00+08:00",
+        "lot": {"lot_id": "holding", "symbol": "600362.SH", "quantity": 100, "known_sellable": 100},
+    }
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(shares)))
+    run(("account", "shares"), data_dir=tmp_path)
+    registered = run(("review", "register"), data_dir=tmp_path)
+    trading_clock("2026-11-03")
+    run(("review", "settle", registered["registration_id"]), data_dir=tmp_path)
+    report = run(("forward-window", "audit", "--end", "2026-11-02"), data_dir=tmp_path)
+    assert report["next_action"] == "sync_market_data"
+    assert {"decision_date": "2026-11-02", "reason": "SHADOW_CLOSE_MARK_MISSING",
+            "symbol": "600362.SH"} in report["blocking_issues"]
+
+
+def test_audit_requires_a_baseline_visible_today(tmp_path, trading_clock):
+    trading_clock("2026-08-28")
+    report = window(tmp_path, "audit")
+    assert report["next_action"] == "confirm_real_account_baseline"
+    with pytest.raises(ValueError) as exc:
+        run(("review", "register"), data_dir=tmp_path)
+    assert report["blocking_issues"][0]["reason"] == str(exc.value)
+
+
+def test_import_opening_evidence_uses_registered_session_and_rejects_late_data(tmp_path, trading_clock):
+    from fastapi.testclient import TestClient
+    from roll.v3.web import create_app
+
+    trading_clock("2026-10-08")
+    registered = run(("review", "register"), data_dir=tmp_path)
+    opening = "2026-10-09T09:30:00+08:00"
+    with TestClient(create_app(tmp_path, clock=lambda: opening)) as client:
+        url = f"/api/reviews/{registered['registration_id']}/opening-evidence"
+        evidence = dict(symbol="600362.SH", trading_status="trading", open="10", pre_close="9.9",
+                        received_at=opening, available_at=opening, available_evidence="开盘报文时间",
+                        source="exchange", source_ref="fixture#open")
+        assert client.post(url, json={**evidence, "pre_close": None}).status_code == 400
+        assert client.post(url, json={**evidence, "received_at": "2026-10-09T15:05:00+08:00"}).status_code == 400
+        added = client.post(url, json=evidence)
+        assert added.is_success, added.text
+        assert added.json()["appended"] == 1
+        assert client.post(url, json=evidence).json()["appended"] == 0
+        suspended = client.post(url, json={**evidence, "trading_status": "suspended", "open": None,
+                                           "pre_close": None, "source_ref": "fixture#suspended"})
+        assert suspended.is_success, suspended.text
+    trading_clock("2026-10-09")
+    settled = run(("review", "settle", registered["registration_id"]), data_dir=tmp_path)
+    assert settled["plans"][0]["shadow"]["opening_evidence_status"] == "AVAILABLE"
+
+
+def test_verified_calendar_extension_drives_registration_settlement_and_audit(tmp_path, trading_clock):
+    from roll.v3.market import append_observations
+    from roll.v3.storage import sessions
+
+    append_observations(tmp_path, [dict(
+        series="calendar", symbol="CN", trade_date=day, source="exchange-fixture",
+        source_ref="fixture#calendar", available_evidence="固定测试交易日历",
+        received_at="2026-12-30T15:00:00+08:00", available_at="2026-12-30T15:00:00+08:00",
+    ) for day in ("2027-01-04", "2027-01-05")])
+    for day in list(sessions("2026-12-01", "2026-12-31"))[-19:]:
+        trading_clock(day)
+        first = run(("review", "register"), data_dir=tmp_path)
+    assert first["session"] == "2027-01-04"
+    trading_clock("2027-01-04")
+    second = run(("review", "register"), data_dir=tmp_path)
+    assert second["session"] == "2027-01-05"
+    settled = run(("review", "show", first["registration_id"]), data_dir=tmp_path)
+    assert settled["plans"][0]["shadow"]["session"] == "2027-01-04"
+    audit = window(tmp_path, "audit")
+    assert audit["consecutive_live_sessions"] == 20
+    assert audit["calendar_coverage_complete"]
+    assert window(tmp_path, "signoff")["window"]["pending_target_session"] == "2027-01-05"
+    trading_clock("2027-01-06")
+    assert not window(tmp_path, "audit")["calendar_coverage_complete"]
+
+
+def test_workbench_readiness_is_cutoff_aware_and_does_not_register(tmp_path, trading_clock):
+    from fastapi.testclient import TestClient
+    from roll.v3.account import AccountLedger
+    from roll.v3.web import create_app
+
+    ledger = AccountLedger(tmp_path)
+    future = "2026-10-09T15:00:00+08:00"
+    ledger.initialize("future", cash=1000, effective_at=future, known_at=future)
+    ledger.initialize("simulation", cash=1000, effective_at=future, known_at=future, simulated=True)
+    clock = ["2026-10-08T16:00:00+08:00"]
+    with TestClient(create_app(tmp_path, clock=lambda: clock[0])) as client:
+        for book in ("missing", "future"):
+            readiness = client.get("/api/forward-window", params={"book_id": book}).json()
+            assert readiness["book_id"] == book and readiness["account"] is None
+            assert readiness["next_action"] == "confirm_real_account_baseline"
+        clock[0] = "2026-10-09T16:00:00+08:00"
+        readiness = client.get("/api/forward-window", params={"book_id": "future"}).json()
+        assert readiness["account"]["cash"] == "1000"
+        assert readiness["next_action"] == "review register"
+        rehearsal = client.get("/api/forward-window", params={"book_id": "simulation"}).json()
+        assert rehearsal["account"] is None
+        assert client.get("/api/reviews", params={"book_id": "future"}).json() == []

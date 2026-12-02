@@ -1,29 +1,35 @@
 """Local after-close input freezing and immutable TradingPlan publication."""
 from collections import defaultdict
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import json
 import re
 from sqlite3 import Connection
+from uuid import uuid4
 
-from roll.market.calendar import is_session
+from roll.market.calendar import extended_sessions, is_session
 from roll.market.rules import next_trading_day
 from roll.v3.account import AccountLedger
 from roll.v3.commitments import SCHEMA as COMMITMENT_SCHEMA, money, project_reservation
 from roll.v3.decision_controls import carry_exit, conditions, exit_targets
-from roll.v3.decision import DecisionData, DecisionRules, SecurityInput, decide, uncommitted_cash
+from roll.v3.decision import DecisionData, DecisionRules, SecurityInput, decide, uncommitted_cash, valuation
 from roll.v3.industry_sources import STOCK
 from roll.v3.market import LIVE_RUN, get_snapshot, read_research_features, read_snapshot, utc_timestamp
 from roll.v3.market_research import DEFAULT_BENCHMARK, freeze_symbol_market, industry_at
+from roll.v3.portfolio_valuation import freeze_drawdown
+from roll.v3.plan_replay import DecisionBatch, LEGACY_DECISION_RULES_VERSION, replay, replay_legacy
+from roll.v3.plan_revision import revision_comparison
 from roll.v3.research import ResearchDossiers
 from roll.v3.storage import database, ensure_schema, instant, json_text, session_time, sessions
 from roll.v3.watchlist import tracking_states
+from roll.v3.subjective_plans import associated_plan
 from roll.v3.strategy import StrategyRegistry, signal_at
 
 
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS plan_decision_input (reference TEXT PRIMARY KEY, payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS comparison_session (
     book_id TEXT NOT NULL, session TEXT NOT NULL, context TEXT NOT NULL,
     PRIMARY KEY(book_id,session)
@@ -49,6 +55,10 @@ CREATE TABLE IF NOT EXISTS active_plan (
     plan_id TEXT NOT NULL REFERENCES plan_revision(plan_id),
     PRIMARY KEY (book_id, symbol, session)
 );
+CREATE TABLE IF NOT EXISTS plan_followup_research (
+    plan_id TEXT NOT NULL REFERENCES plan_revision(plan_id),
+    basis TEXT NOT NULL, recorded_at TEXT NOT NULL, PRIMARY KEY(plan_id, basis)
+);
 CREATE TABLE IF NOT EXISTS plan_reservation (
     plan_id TEXT PRIMARY KEY REFERENCES plan_revision(plan_id),
     max_amount TEXT NOT NULL,
@@ -65,12 +75,88 @@ class PlanLedger:
         self.data_dir = data_dir
         self.db = db
 
+    def adjust_cash_reserve(self, book_id, symbol, budget_id, cash_reserve, now, **terms):
+        """Append a budget and recheck this book's candidates against their frozen quotes."""
+        cutoff = instant(now)
+        with database(self.data_dir, db=self.db, write=True) as db:
+            session = _decision_session(cutoff, db)
+            accounts = AccountLedger(self.data_dir, db=db)
+            budget = accounts.snapshot(book_id, as_of=cutoff).risk_budget
+            if not budget or budget.budget_id != budget_id:
+                raise ValueError("生效预算已变化，请刷新后核对")
+            changed = replace(budget, cash_reserve=cash_reserve, **terms)
+            if changed == budget:
+                raise ValueError("现金预留与当前预算相同")
+            updated = replace(changed, budget_id=uuid4().hex, effective_at=cutoff, known_at=cutoff)
+            accounts.set_risk_budget(book_id, **asdict(updated))
+
+            active = PlanLedger(self.data_dir, db=db).active(book_id, session, release_cutoff=cutoff)
+            snapshots = {plan["symbol"]: plan["snapshot_id"] for plan in active}
+            context = db.execute("SELECT context FROM comparison_session WHERE book_id=? AND session=?",
+                                 (book_id, session)).fetchone()
+            options = json.loads(context[0]) if context else {}
+            if "simulated" not in options:
+                options["simulated"] = accounts.baseline_role(book_id)
+            candidates = set(options.pop("symbols", ())) | snapshots.keys()
+            if symbol:
+                candidates.add(symbol.strip().upper())
+            if not candidates:
+                return {"budget_id": updated.budget_id, "decision": {"plans": [], "tradeoff": None,
+                        "snapshot_id": None, "current_executable_versions": {}}}
+            groups = defaultdict(list)
+            for candidate in sorted(candidates):
+                groups[snapshots.get(candidate)].append(candidate)
+            allocation_changed = any(getattr(changed, key) != getattr(budget, key)
+                                     for key in ("scheduled_outflows", "max_drawdown_amount", "max_drawdown_fraction"))
+            revisions = []
+            for snapshot_id, symbols in groups.items():
+                result = generate_plans(self.data_dir, db=db, book_id=book_id, symbols=symbols,
+                                        snapshot_id=snapshot_id, account_known_at=cutoff,
+                                        publish=False, recheck=True, recheck_symbols=symbols,
+                                        preserve_confirmations=not allocation_changed,
+                                        trigger_reason="风险预算调整" if allocation_changed else "现金预留调整",
+                                        trigger_effective_at=updated.effective_at, **options)
+                revisions.extend(result["plans"])
+            # The final group sees all revisions and the book's final executable versions.
+            decision = {**result, "plans": revisions, "tradeoff": _tradeoff(revisions),
+                        "snapshot_id": result["snapshot_id"] if len(groups) == 1 else None}
+            return {"budget_id": updated.budget_id, "decision": decision}
+
     def read(self, plan_id):
         """Read a revision by ID, including replaced or expired plans."""
         with database(self.data_dir, db=self.db) as db:
             ensure_schema(db, _SCHEMA)
             row = db.execute("SELECT payload FROM plan_revision WHERE plan_id = ?", (plan_id,)).fetchone()
-        return json.loads(row["payload"]) if row else None
+            return self._with_comparison(db, json.loads(row["payload"])) if row else None
+
+    def replay(self, plan_id):
+        """Recompute a published revision from its original account-wide decision inputs."""
+        with database(self.data_dir, db=self.db) as db:
+            ensure_schema(db, _SCHEMA)
+            row = db.execute("""SELECT p.payload, i.payload AS inputs FROM plan_revision p
+                                LEFT JOIN plan_decision_input i ON i.reference=json_extract(p.payload,'$.decision_input_id')
+                                WHERE p.plan_id=?""", (plan_id,)).fetchone()
+            if row is None:
+                return None
+            plan = json.loads(row["payload"])
+            if row["inputs"] is None:
+                if plan.get("decision_rules_version") == LEGACY_DECISION_RULES_VERSION:
+                    return replay_legacy(self.data_dir, db, PlanLedger(self.data_dir, db=db), plan)
+                raise ValueError("此计划缺少冻结裁决输入，仍可按版本读取原计划")
+            return replay(plan, row["inputs"])
+
+    def _with_comparison(self, db, plan, *, known_at=None):
+        if "revision_comparison" not in plan:
+            previous = db.execute("SELECT payload FROM plan_revision WHERE plan_id=?",
+                                  (plan.get("replaces_plan_id"),)).fetchone()
+            plan["revision_comparison"] = revision_comparison(
+                self.data_dir, db, json.loads(previous["payload"]) if previous else None, plan)
+        links = db.execute("SELECT basis, recorded_at FROM plan_followup_research WHERE plan_id=? "
+                           "AND (? IS NULL OR recorded_at<=?) ORDER BY recorded_at, rowid",
+                           (plan["plan_id"], known_at, known_at)).fetchall()
+        if links:
+            plan["followup_research"] = [dict(json.loads(row["basis"]), recorded_at=row["recorded_at"]) for row in links]
+        return plan
 
     def active(self, book_id, session=None, *, release_cutoff=None):
         """Read the current revisions, scoped to a trading session when specified."""
@@ -105,7 +191,7 @@ class PlanLedger:
         return tuple(reservation for _, reservation in balances if reservation.remaining or reservation.quantity)
 
     def _reservation_balances(self, book_id, as_of, known_at, replacing_session=None, replacing_symbols=None,
-                              plan_id=None):
+                              plan_id=None, before_rowid=None):
         as_of = utc_timestamp(as_of)
         known_at = utc_timestamp(known_at) if known_at is not None else as_of
         with database(self.data_dir, db=self.db) as db:
@@ -115,11 +201,12 @@ class PlanLedger:
                        SELECT *, ROW_NUMBER() OVER (
                            PARTITION BY symbol, session ORDER BY revision DESC
                        ) AS latest FROM plan_revision
-                       WHERE book_id = ? AND as_of <= ? AND published_at <= ?
+                       WHERE book_id = ? AND as_of <= ? AND published_at <= ? AND (? IS NULL OR rowid < ?)
                    )
                    SELECT v.plan_id, v.symbol, v.session, v.latest, json_extract(v.payload, '$.action') AS side,
                           (json_extract(v.payload,'$.action')='SELL' OR
                            COALESCE(json_extract(v.payload,'$.confirmation_status'),'')='CONFIRMED') AS locally_authorized,
+                          json_extract(v.payload,'$.comparison.risk.stop_price') AS stop_price,
                           COALESCE(r.max_amount, '0') AS max_amount,
                           COALESCE(r.order_quantity, json_extract(v.payload, '$.quantity')) AS order_quantity,
                           COALESCE(r.expires_at, v.valid_until) AS expires_at
@@ -130,7 +217,7 @@ class PlanLedger:
                        SELECT 1 FROM commitment_event c
                        WHERE c.plan_id = v.plan_id AND c.effective_at <= ? AND c.known_at <= ?
                    )) ORDER BY v.session, v.symbol, v.revision""",
-                (book_id, as_of, known_at, plan_id, as_of, as_of, known_at),
+                (book_id, as_of, known_at, before_rowid, before_rowid, plan_id, as_of, as_of, known_at),
             ).fetchall()
             if not rows:
                 return []
@@ -147,20 +234,35 @@ class PlanLedger:
                                     replacing_session=replacing_session, replacing_symbols=replacing_symbols)
                 for row in rows]
 
-    def commitment_summary(self, book_id, *, as_of=None, known_at=None, plan_id=None):
+    @staticmethod
+    def _confirmed_buys(balances, session=None):
+        return {details["symbol"]: details["plan_id"] for details, _ in balances
+                if details["side"] == "BUY" and details["local_remaining_quantity"]
+                and (session is None or details["session"] == session)}
+
+    def commitment_summary(self, book_id, *, as_of=None, known_at=None, plan_id=None, include_confirmed_buys=False):
         """Read current commitments and their impact on the broker's available cash."""
         as_of = utc_timestamp(as_of)
         with database(self.data_dir, write=True, db=self.db) as db:
             account = AccountLedger(self.data_dir, db=db).snapshot(book_id, as_of=as_of, known_at=known_at)
-            balances = PlanLedger(self.data_dir, db=db)._reservation_balances(book_id, as_of, known_at, plan_id=plan_id)
+            ledger = PlanLedger(self.data_dir, db=db)
+            balances = ledger._reservation_balances(book_id, as_of, known_at, plan_id=plan_id)
+            if include_confirmed_buys:
+                confirmed_buys = ledger._confirmed_buys(balances)
         remaining = sum((reservation.remaining for _, reservation in balances), Decimal(0))
         broker_offset = sum((reservation.broker_offset for _, reservation in balances), Decimal(0))
         budget = account.risk_budget
         net = remaining - broker_offset
         return {"book_id": book_id, "as_of": as_of, "known_at": account.known_at,
+                **({"confirmed_buys": confirmed_buys} if include_confirmed_buys else {}),
                 "account_snapshot_id": account.snapshot_id, "cash": money(account.cash),
                 "broker_available_cash": money(account.available_cash),
                 "cash_reserve": money(budget.cash_reserve) if budget else None,
+                "scheduled_outflows": [{**item, "amount": money(item["amount"]), "remaining": money(item["remaining"])}
+                                      for item in account.scheduled_balances],
+                "unpaid_outflows": money(account.unpaid_outflows),
+                "reserve_total": money(budget.cash_reserve + account.unpaid_outflows) if budget else None,
+                "cash_contributions": [flow for flow in account.cash_flows if Decimal(flow["delta"]) > 0],
                 "remaining_commitment": money(remaining), "broker_frozen_offset": money(broker_offset),
                 "net_commitment": money(net), "cash_available_to_allocate": money(uncommitted_cash(account, budget, net)),
                 "plans": [details for details, reservation in balances if details["plan_id"] == plan_id
@@ -243,7 +345,7 @@ class PlanLedger:
                                        f"{'撤销确认' if kind == 'release' else '委托回报'} {event_id}")
         return event_id
 
-    def publish(self, plans, *, published_at=None):
+    def publish(self, plans, *, published_at=None, decision_batch=None):
         """Atomically save revisions, replace current pointers and register maximum cash commitments."""
         plans = tuple(plans)
         identity = {(plan.book_id, plan.session, plan.as_of, plan.simulated) for plan in plans}
@@ -254,12 +356,15 @@ class PlanLedger:
             ensure_schema(db, _SCHEMA)
             if plans:
                 AccountLedger(self.data_dir, db=db).require_role(plans[0].book_id, simulated=plans[0].simulated)
-            return [self._publish(db, plan, published_at) for plan in plans]
+            reference = decision_batch.store(db) if plans and decision_batch is not None else None
+            return [self._publish(db, plan, published_at, reference) for plan in plans]
 
-    def _publish(self, db, plan, published_at):
+    def _publish(self, db, plan, published_at, decision_input_id=None):
         if plan.action == "BUY" and plan.confirmation_status == "PENDING":
             plan = replace(plan, confirmation_status="PREVIEW")
         payload = plan.as_dict()
+        if decision_input_id is not None:
+            payload["decision_input_id"] = decision_input_id
         input_hash = sha256(json_text(payload).encode()).hexdigest()
         key = (plan.book_id, plan.symbol, plan.session)
         current = db.execute(
@@ -271,9 +376,19 @@ class PlanLedger:
                                   " AND effective_at<=? AND known_at<=?",
                                   (current["plan_id"], published_at, published_at)).fetchone()
             if not released:
-                return json.loads(current["payload"])
+                return self._with_comparison(db, json.loads(current["payload"]))
         if current and (current["as_of"] > plan.as_of or current["published_at"] > published_at):
             raise ValueError(f"{plan.symbol} 已有更新的计划裁决，请使用预览读取历史输入")
+
+        previous = json.loads(current["payload"]) if current else {}
+        if previous.get("action") in {"BUY", "SELL"}:
+            fills = AccountLedger(self.data_dir, db=db).effective_fills(
+                plan.book_id, plan_id=current["plan_id"], as_of=plan.effective_at, known_at=plan.account_known_at)
+            filled = sum(f["payload"]["quantity"] for f in fills if f["payload"]["side"] == previous["action"]
+                         and f["payload"]["symbol"] == plan.symbol)
+            if filled >= previous["quantity"]:
+                self._link_followup(db, previous, plan, published_at)
+                return self._with_comparison(db, previous)
 
         replaces = current["plan_id"] if current else None
         revision = current["revision"] + 1 if current else 1
@@ -282,7 +397,7 @@ class PlanLedger:
             **payload, "plan_id": plan_id, "revision": revision, "replaces_plan_id": replaces,
             "published_at": published_at,
         }
-        previous = json.loads(current["payload"]) if current else {}
+        stored["revision_comparison"] = revision_comparison(self.data_dir, db, previous, stored)
         stored["changes"] = {k: {"previous": previous.get(k), "current": stored.get(k)}
                              for k in ("action", "quantity", "cash_reserved", "dossier_version", "account_snapshot_id",
                                        "confirmation_status") if previous.get(k) != stored.get(k)}
@@ -306,6 +421,26 @@ class PlanLedger:
             )
         carry_exit(db, self.data_dir, stored)
         return stored
+
+    def _link_followup(self, db, previous, plan, published_at):
+        plan_id = previous["plan_id"]
+        last = db.execute("SELECT basis FROM plan_followup_research WHERE plan_id=? "
+                          "ORDER BY recorded_at DESC, rowid DESC LIMIT 1", (plan_id,)).fetchone()
+        baseline = json.loads(last[0]) if last else {
+            "dossier_version": previous.get("dossier_version"),
+            "subjective_version": (previous.get("subjective_plan") or {}).get("version")}
+        terms = plan.subjective_plan or {}
+        versions = dict(dossier_version=plan.dossier_version, subjective_version=terms.get("version"))
+        sources = defaultdict(list)
+        if versions["dossier_version"] and versions["dossier_version"] != baseline["dossier_version"]:
+            dossier = ResearchDossiers(self.data_dir).version(plan.symbol, plan.dossier_version, db=db)
+            sources[dossier.get("source_result_id")].append("dossier")
+        if versions["subjective_version"] and versions["subjective_version"] != baseline["subjective_version"]:
+            sources[terms.get("source_result_id")].append("subjective")
+        for source, groups in sources.items():
+            basis = dict(**versions, source_result_id=source, source_groups=groups)
+            db.execute("INSERT OR IGNORE INTO plan_followup_research VALUES (?,?,?)",
+                       (plan_id, json_text(basis), published_at))
 
 
 def _nonnegative(value):
@@ -346,7 +481,8 @@ def _daily_status(rows, dates):
 def _load_inputs(data_dir, snapshot, symbols, registry, day, session, cutoff, rules, db, *, market_cutoff):
     snapshot_id = snapshot["snapshot_id"]
     begin = max(date.fromisoformat(day) - timedelta(days=40), date(2013, 1, 1)).isoformat()
-    regime_dates = list(sessions(begin, day))[-21:]
+    extension = snapshot.get("calendar_extension") or extended_sessions(db)
+    regime_dates = list(sessions(begin, day, extension))[-21:]
     industries = {symbol: industry_at(data_dir, snapshot_id, symbol, day, market_cutoff, db) for symbol in symbols}
     scope = set(symbols) | ({DEFAULT_BENCHMARK} | set(industries.values())) - {None}
     observations = {
@@ -369,7 +505,7 @@ def _load_inputs(data_dir, snapshot, symbols, registry, day, session, cutoff, ru
         window = regime_dates
         if data_date and data_date != day:
             start = max(date(2013, 1, 1), date.fromisoformat(data_date) - timedelta(days=45))
-            window = list(sessions(start.isoformat(), data_date))[-21:]
+            window = list(sessions(start.isoformat(), data_date, extension))[-21:]
         traded_closes = {r["trade_date"]: _observed_price(r["payload"].get("close")) for r in rows
                          if r["payload"].get("trading_status") == "trading"}
         changes = [abs(traded_closes[b] / traded_closes[a] - 1) for a, b in zip(window, window[1:])
@@ -440,11 +576,63 @@ def _historical_samples(db, registry):
                                                   evaluable_sessions=window["evaluable_sessions"])
 
 
+def _tradeoff(plans):
+    feasible = [p for p in plans if p["comparison"]["confirmable"]]
+    tradeoff = None
+    if len(feasible) > 1:
+        tradeoff = "；".join(f"{p['symbol']} 拟买 {p['quantity']} 股，占用 {p['cash_reserved']} 元" for p in feasible)
+        available = Decimal(feasible[0]["comparison"]["account"]["initial_cash"])
+        total = sum(Decimal(p["cash_reserved"]) for p in feasible)
+        tradeoff += (f"；同时确认比可分配现金多 {money(total - available)} 元，须择一或缩减组合。" if total > available
+                     else f"；合计占用 {money(total)} 元，现金余量 {money(available - total)} 元，组合仍须复核仓位上限。")
+    return tradeoff
+
+
+def _decision_session(cutoff, db):
+    day = cutoff.date()
+    extension = extended_sessions(db)
+    return (day if is_session(day, extension) and cutoff < session_time(day, 15)
+            else next_trading_day(day, extension)).isoformat()
+
+
+def preview_terms(data_dir, book_id, symbol, as_of, *, proposed_subjective, proposed_dossier=None, db=None):
+    """Compare effective and reviewed terms using the same positions, commitments and observations."""
+    return generate_plans(data_dir, db=db, book_id=book_id, as_of=as_of, symbols=[symbol], publish=False,
+                          terms_preview=(symbol.upper(), proposed_subjective, proposed_dossier))
+
+
+def _tracking_inputs(data, registry, tracking, held, watched, inputs, compare):
+    securities = {}
+    entries = {}
+    for symbol, security in data.securities.items():
+        mode = tracking.get(symbol, {}).get("mode")
+        candidates = registry[symbol]
+        if symbol in held and symbol not in watched:
+            mode = "removed"
+        if inputs.subjective_plans.get(symbol) and mode != "removed":
+            mode = None  # The account explicitly associated its own plan.
+        if inputs.simulated and mode in {"observe", "plan"} and any(
+            e["strategy"]["version"] in inputs.strategy_versions for e in candidates
+        ):
+            mode = None
+        features = {**security.features, "requires_tracking": mode == "observe",
+                    "tracking_stopped": mode == "removed" or mode == "observe" and not compare}
+        securities[symbol] = replace(security, features=features)
+        if mode == "removed":
+            candidates = []
+        elif mode == "observe" and not compare:
+            candidates = [e for e in candidates if not inputs.simulated and not e["production_eligible"]]
+        elif mode == "plan":
+            candidates = [e for e in candidates if e["strategy"]["version"] == tracking[symbol]["strategy_version"]]
+        entries[symbol] = candidates
+    return replace(data, securities=securities), entries
+
+
 def generate_plans(data_dir, *, book_id="real", as_of=None, symbols=(), snapshot_id=None, simulated=False,
                    strategy_versions=(), publish=True, db=None, allow_price_only=False, published_at=None,
                    rules=None, market_mode=LIVE_RUN, market_as_of=None, compare=False, confirm_symbols=(),
                    register_forward=False, confirmed_only=False, account_known_at=None, effective_at=None,
-                   trigger_reason="计划生成", trigger_effective_at=None, recheck=False, preserve_confirmations=False):
+                   trigger_reason="计划生成", trigger_effective_at=None, recheck=False, preserve_confirmations=False, recheck_symbols=None, terms_preview=None):
     """Freeze and publish the next-session account plan; a caller can join it to an outer transaction."""
     chosen = {symbol.upper() for symbol in confirm_symbols}
     interactive = compare or bool(chosen)
@@ -456,7 +644,7 @@ def generate_plans(data_dir, *, book_id="real", as_of=None, symbols=(), snapshot
     with database(data_dir, write=True, db=db) as connection:
         cutoff = instant(account_known_at or as_of)
         day = cutoff.date()
-        session = (day if is_session(day) and cutoff < session_time(day, 15) else next_trading_day(day)).isoformat()
+        session = _decision_session(cutoff, connection)
         if not inputs.simulated and market_mode != LIVE_RUN:
             raise ValueError("真实账户计划须使用保留实际取得时间的 LIVE_RUN 数据快照")
         accounts = AccountLedger(data_dir, db=connection)
@@ -484,6 +672,8 @@ def generate_plans(data_dir, *, book_id="real", as_of=None, symbols=(), snapshot
         registry = {symbol: strategies.for_symbol(symbol, cutoff, include_ineligible=True, db=connection)
                     for symbol in selected}
         _historical_samples(connection, registry)
+        associated = {symbol: p for symbol in selected if (p := associated_plan(connection, book_id, symbol, cutoff))}
+        inputs = replace(inputs, subjective_plans=associated)
         if snapshot_id:
             snapshot = get_snapshot(data_dir, snapshot_id, db=connection)
             if not inputs.simulated and snapshot["use_mode"] != LIVE_RUN:
@@ -502,40 +692,59 @@ def generate_plans(data_dir, *, book_id="real", as_of=None, symbols=(), snapshot
             snapshot = freeze_symbol_market(
                 data_dir, selected, start, day.isoformat(), cutoff, connection,
                 market_mode=market_mode, market_as_of=market_as_of or cutoff, dossiers=dossiers,
+                feature_symbols=set(associated) | ({terms_preview[0]} if terms_preview else set()),
             )
         market_cutoff = min(cutoff, instant(market_as_of or snapshot["as_of"]))
         data = _load_inputs(data_dir, snapshot, selected, registry, day.isoformat(), session, cutoff, inputs,
                             connection, market_cutoff=market_cutoff)
         exits = exit_targets(data_dir, book_id, cutoff, connection)
         targets = {t["symbol"]: t for t in exits if t["status"] == "pending"}
-        cancelled = {t["symbol"]: t["basis"].get("version") for t in exits if t["status"] == "cancelled"}
+        cancelled = {t["symbol"]: t["basis"] for t in exits if t["status"] == "cancelled"}
         tracking = tracking_states(connection)
         held = {lot.symbol for lot in account.lots}
         watched = {STOCK}
         if connection.execute("SELECT 1 FROM sqlite_master WHERE name='watchlist_item'").fetchone():
             watched = {row[0] for row in connection.execute("SELECT symbol FROM watchlist_item")}
         for symbol, security in data.securities.items():
-            mode = tracking.get(symbol, {}).get("mode")
-            if symbol in held and symbol not in watched:
-                mode = "removed"
-            security.features["requires_tracking"] = mode == "observe"
-            security.features["tracking_stopped"] = mode == "removed" or mode == "observe" and not compare
-            if mode == "removed" or mode == "observe" and not compare:
-                registry[symbol] = []
-            if mode == "plan":
-                registry[symbol] = [e for e in registry[symbol] if e["strategy"]["version"] ==
-                                    tracking[symbol]["strategy_version"]]
-            security.features.update(cancelled_exit_version=cancelled.get(symbol), followups=conditions(data_dir, book_id, symbol, cutoff, connection),
+            security.features.update(cancelled_exit_version=cancelled.get(symbol, {}).get("version"),
+                                     cancelled_subjective_version=cancelled.get(symbol, {}).get("subjective_version"),
+                                     followups=conditions(data_dir, book_id, symbol, cutoff, connection),
                                      remaining_exit=targets.get(symbol, {}).get("remaining_quantity", 0))
-        if interactive or preserve_confirmations:
+        if recheck and not preserve_confirmations and recheck_symbols is None:
+            recheck_symbols = {s.upper() for s in symbols} or set(selected)
+        if interactive or terms_preview:
             reservations = ledger.reservations(book_id, as_of=account.effective_at, known_at=account.known_at)
         else:
             reservations = ledger.reservations(book_id, as_of=account.effective_at, known_at=account.known_at,
-                                               replacing_session=session, replacing_symbols=set(selected) - pinned.keys())
+                                               replacing_session=session, replacing_symbols=(set(selected) if recheck_symbols is None
+                                                                                   else set(recheck_symbols)) - pinned.keys())
+        if not inputs.simulated:
+            nav = valuation(account, data.securities)[3]
+            basis = freeze_drawdown(connection, account, data.snapshot_id, nav)
+            inputs = replace(inputs, drawdown_basis=basis)
         extra_reservations = inputs.reservations
         inputs = replace(inputs, reservations=(*reservations, *extra_reservations))
-        plans = decide(data, account, account.risk_budget, dossiers, registry, inputs, allocate_shared=not (interactive or recheck),
-                       require_buy_confirmation=confirmed_only or (bool(confirmations) and not recheck))
+        if terms_preview:
+            symbol, proposed_subjective, proposed_dossier = terms_preview
+            proposed = dict(associated)
+            if proposed_subjective is not None:
+                proposed[symbol] = proposed_subjective
+            outputs = {}
+            for name, proposals, docs in (
+                ("before", associated, dossiers),
+                ("after", proposed, {**dossiers, symbol: proposed_dossier or dossiers[symbol]}),
+            ):
+                trial = replace(inputs, subjective_plans=proposals)
+                scoped, eligible = _tracking_inputs(data, registry, tracking, held, watched, trial, True)
+                evaluated = decide(scoped, account, account.risk_budget, docs, eligible, trial, allocate_shared=False)
+                outputs[name] = next(p.as_dict() for p in evaluated if p.symbol == symbol)
+            return {**outputs, "snapshot_id": data.snapshot_id, "account_snapshot_id": account.snapshot_id,
+                    "session": session}
+        data, registry = _tracking_inputs(data, registry, tracking, held, watched, inputs, compare)
+        batch = DecisionBatch(replace(data, as_of=utc_timestamp(data.as_of)), account, dossiers, registry, inputs,
+                              allocate_shared=not (interactive or recheck),
+                              require_buy_confirmation=confirmed_only or (bool(confirmations) and not recheck))
+        plans = batch.evaluate()
         for plan in plans:
             if plan.action == "RISK_EXIT_PENDING" or plan.reasons["P4"][0] in {"RISK_EXIT", "PARTIAL_RISK_EXIT"}:
                 pinned.pop(plan.symbol, None)
@@ -550,16 +759,18 @@ def generate_plans(data_dir, *, book_id="real", as_of=None, symbols=(), snapshot
             if proposed.keys() != chosen:
                 raise ValueError("所选标的未全部满足买入或加仓条件")
             # Keep all holdings in the valuation. Only the selected signals compete for allocation.
-            selected_registry = {symbol: registry[symbol] for symbol in chosen}
-            combined = decide(data, account, account.risk_budget, dossiers, selected_registry, inputs)
+            combined_batch = replace(batch, allocate_shared=True, require_buy_confirmation=False,
+                                     buy_symbols=tuple(sorted(chosen)))
+            combined = combined_batch.evaluate()
             selected_plans = [plan for plan in combined if plan.symbol in chosen]
             if any(plan.quantity != proposed[plan.symbol].quantity or plan.action != "BUY" for plan in selected_plans):
-                raise ValueError("组合超出共享资金或仓位上限，请重新选择")
+                reasons = [reason for plan in selected_plans for reason in plan.comparison["drawdown"]["blocking_reasons"]]
+                raise ValueError("组合超出共享资金、仓位或回撤上限，请重新选择" + ("：" + "；".join(reasons) if reasons else ""))
             confirmed = ledger.publish([replace(plan, confirmation_status="CONFIRMED", trigger_reason="用户确认") for plan in selected_plans],
-                                       published_at=cutoff)
+                                       published_at=cutoff, decision_batch=combined_batch)
             inputs = replace(inputs, reservations=(*ledger.reservations(book_id, as_of=cutoff), *extra_reservations))
-            plans = tuple(plan for plan in decide(data, account, account.risk_budget, dossiers, registry,
-                                                   inputs, allocate_shared=False) if plan.symbol not in chosen)
+            batch = replace(batch, rules=inputs, allocate_shared=False, require_buy_confirmation=False)
+            plans = tuple(plan for plan in batch.evaluate() if plan.symbol not in chosen)
         if interactive or recheck or (publish and not inputs.simulated and not book_id.startswith("review:")):
             ensure_schema(connection, _SCHEMA)
             previous = connection.execute("SELECT context FROM comparison_session WHERE book_id=? AND session=?",
@@ -577,38 +788,41 @@ def generate_plans(data_dir, *, book_id="real", as_of=None, symbols=(), snapshot
                                trigger_reason=trigger_reason if recheck else "确认后重算")
                        for p in plans if p.symbol not in already_confirmed or p.action in {"SELL", "RISK_EXIT_PENDING"} or
                        (recheck and not preserve_confirmations and p.symbol in revision_scope)]
-            result_plans = ledger.publish(pending, published_at=cutoff)
+            if recheck_symbols is not None:
+                pending = [p for p in pending if p.symbol in recheck_symbols]
+            result_plans = ledger.publish(pending, published_at=cutoff, decision_batch=batch)
         elif publish:
             stored = ledger.publish([plan for plan in plans if plan.symbol not in pinned],
-                                    published_at=published_at)
+                                    published_at=published_at, decision_batch=batch)
             by_symbol = {p["symbol"]: p for p in stored} | pinned
             result_plans = [by_symbol[p.symbol] for p in plans]
         else:
-            result_plans = [(replace(p, confirmation_status="PREVIEW") if p.action == "BUY" else p).as_dict()
-                            for p in plans]
+            result_plans = [
+                pinned.get(p.symbol) or (replace(p, confirmation_status="PREVIEW") if p.action == "BUY" else p).as_dict()
+                for p in plans
+            ]
+        balances = ledger._reservation_balances(book_id, cutoff, cutoff)
         active = {p["symbol"]: p for p in ledger.active(book_id, session, release_cutoff=cutoff)
-                  if p["published_at"] <= utc_timestamp(cutoff) and p["valid_until"] > utc_timestamp(cutoff)}
+                  if p["published_at"] <= utc_timestamp(cutoff) < p["valid_until"]}
+        confirmed_buys = ledger._confirmed_buys(balances, session)
+        remaining_ids = {details["plan_id"] for details, balance in balances if balance.quantity}
+        sells = {symbol: p["plan_id"] for symbol, p in active.items()
+                 if p["action"] == "SELL" and p["plan_id"] in remaining_ids}
         if compare:
             for p in result_plans:
-                if active.get(p["symbol"], {}).get("confirmation_status") == "CONFIRMED":
+                current = active.get(p["symbol"])
+                published = ledger._with_comparison(connection, current, known_at=utc_timestamp(cutoff)) if current else {}
+                p["active_revision_comparison"] = published.get("revision_comparison")
+                if "followup_research" in published:
+                    p["followup_research"] = published["followup_research"]
+                if current and current.get("confirmation_status") == "CONFIRMED":
                     p["comparison"]["confirmable"] = False
                     p["comparison"]["blocking_reasons"].append("该时段已有已确认的买入计划")
-        feasible = [p for p in result_plans if p["comparison"]["confirmable"]]
-        remaining_ids = {details["plan_id"] for details, balance in
-                         ledger._reservation_balances(book_id, cutoff, cutoff) if balance.quantity}
-        tradeoff = None
-        if len(feasible) > 1:
-            tradeoff = "；".join(f"{p['symbol']} 拟买 {p['quantity']} 股，占用 {p['cash_reserved']} 元" for p in feasible)
-            available = Decimal(feasible[0]["comparison"]["account"]["initial_cash"])
-            total = sum(Decimal(p["cash_reserved"]) for p in feasible)
-            tradeoff += (f"；同时确认比可分配现金多 {money(total - available)} 元，须择一或缩减组合。" if total > available
-                         else f"；合计占用 {money(total)} 元，现金余量 {money(available - total)} 元，组合仍须复核仓位上限。")
         return {
-            "tradeoff": tradeoff, "book_id": book_id, "as_of": utc_timestamp(data.as_of), "session": session, "snapshot_id": data.snapshot_id,
+            "tradeoff": _tradeoff(result_plans), "book_id": book_id, "as_of": utc_timestamp(data.as_of), "session": session, "snapshot_id": data.snapshot_id,
             "account_snapshot_id": account.snapshot_id,
-            "current_executable_versions": {symbol: p["plan_id"] for symbol, p in active.items()
-                                            if p["plan_id"] in remaining_ids and (p["action"] == "SELL" or
-                                            p["action"] == "BUY" and p.get("confirmation_status") == "CONFIRMED")},
+            "current_executable_versions": confirmed_buys | sells,
+            "confirmed_buys": confirmed_buys,
             **({"confirmed": confirmed} if chosen else {}),
             "plans": result_plans,
         }
@@ -619,8 +833,7 @@ def recalculate_candidates(data_dir, db, book_id, effective_at, known_at, reason
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='comparison_session'").fetchone():
         return
     clock = instant(known_at)
-    day = clock.date()
-    session = (day if is_session(day) and clock < session_time(day, 15) else next_trading_day(day)).isoformat()
+    session = _decision_session(clock, db)
     row = db.execute("""SELECT context FROM comparison_session WHERE book_id=? AND session<=?
                         ORDER BY session DESC LIMIT 1""", (book_id, session)).fetchone()
     if row:
