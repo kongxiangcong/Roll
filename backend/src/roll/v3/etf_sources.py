@@ -111,7 +111,10 @@ def _szse_table(content):
                     raise ValueError('深交所基金规模表缺少日期、基金代码或份额列')
                 continue
             if any(cells.values()):
-                yield tuple(cells.get(header[field], '') for field in ('日期', '基金代码', '基金规模(份)'))
+                # 部分交易日的深交所表把基金代码补成定长文本（如 '159919  '），不 strip
+                # 会拼出 '159919  .SZ' 而匹配不上篮子成员，整日份额被误判为「来源未返回该日」。
+                yield tuple((cells.get(header[field], '') or '').strip()
+                            for field in ('日期', '基金代码', '基金规模(份)'))
         if not header:
             raise ValueError('深交所基金规模表缺少表头')
 
