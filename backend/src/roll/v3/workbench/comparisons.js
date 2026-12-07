@@ -24,7 +24,7 @@ export function comparisonRows(rows, absolute = false) {
     el("span", {}, row.label), el("span", { class: "compare-track" + (absolute ? " absolute" : "") },
       marker(row.base, "baseline"), marker(row.actual, "actual")),
     el("span", { class: "num" }, percent(row.actual)),
-    row.base != null ? el("small", {}, "基准 " + percent(row.base)) : null)));
+    row.note || row.base != null ? el("small", {}, [row.base != null ? "基准 " + percent(row.base) : "", row.note].filter(Boolean).join(" · ")) : null)));
 }
 
 export function gap(message, effect, remedy) {

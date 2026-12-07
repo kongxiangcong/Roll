@@ -1,3 +1,4 @@
+import { aligned, comparisonRows, gap, percent } from "./comparisons.js";
 import { el, marketMasterDetail, marketTable } from "./market-view.js";
 
 const num = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
@@ -164,6 +165,24 @@ export async function renderIndustryView({ tradeDate, themeState, api }) {
   } }, el("option", { value: "20" }, "近 20 个交易日"), el("option", { value: "5" }, "近 5 个交易日"));
   range.value = themeState.range || 20;
 
+  const benchmarks = report.benchmarks || {};
+  function selector(title, values, key, initial) {
+    const select = el("select", { "aria-label": title, onchange: () => { themeState[key] = select.value; paint(); } },
+      values.map(([value,label,disabled]) => el("option", {value,disabled}, label)));
+    select.value = themeState[key] ?? initial;
+    return el("label", {}, title, select);
+  }
+  const basis = selector("比较基准", Object.entries(benchmarks).map(([code, item]) => {
+    const n = Object.keys(item.closes).length;
+    return [code, item.name + (n < 2 ? (n ? " · 仅一天" : " · 未接入") : ""), n < 2];
+  }), "basis", "000300.SH");
+  const windowControl = selector("区间", [1,5,20].map(n => [n,n + " 日"]), "window", 5);
+  const sorting = selector("排序", [["excess","超额"],["actual","绝对涨跌"],["volume","量能变化"]], "sort", "excess");
+  function amount(bar) {
+    if (bar?.amount == null) return null;
+    if (bar.unit?.amount === "CNY") return Number(bar.amount) / 1e8;
+    return bar.unit?.amount === "Shenwan bargainsum" ? Number(bar.amount) : null;
+  }
   function paint() {
     const group = report.groups.find(candidate => candidate.classification === classification.value);
     const { classified, expected, priced, comparable } = group.coverage;
@@ -171,32 +190,27 @@ export async function renderIndustryView({ tradeDate, themeState, api }) {
     const selectedGaps = missingInputs({ industry: selected.bar, benchmark: benchmark.bar });
     const benchmarkStatus = benchmark.bar?.change_pct != null ? `${benchmark.name} ${signed(benchmark.bar.change_pct, "%")}` :
       benchmark.bar?.close != null ? `${benchmark.name} 缺少可比前收` : `${benchmark.name} 当日行情缺失`;
-    master.replaceChildren(
-      el("div", { class: "card-head market-list-controls" }, el("h2", { class: "card-title" }, "一级行业量价"), classification),
-      el("div", { class: "market-metadata card-sub" },
-        el("span", {}, `已核验 ${classified}${expected == null ? "" : ` / ${expected}`} 个一级行业`),
-        el("span", {}, `当日行情 ${priced} · 可比 ${comparable}`),
-        el("span", { class: benchmark.bar?.change_pct == null ? "pill pill-warn" : null }, benchmarkStatus),
-        comparable < classified && group.last_comparable_trade_date ?
-          el("span", {}, `本地行业最近可比日 ${group.last_comparable_trade_date}`) : null,
-      ),
-      marketTable({ label: "一级行业量价", columns: columns(["行业指数", "收盘", "涨跌幅", "相对百分点", "成交量", "成交额"]),
-        rows: group.rows.map(row => el("tr", { class: row === selected ? "market-selected" : null },
-          el("th", { scope: "row" }, el("button", {
-            type: "button", class: "market-row-label", "aria-pressed": String(row === selected),
-            onclick: () => {
-              themeState.selectedSymbol = row.symbol;
-              paint();
-              detail.focus({ preventScroll: !matchMedia("(max-width: 800px)").matches });
-            },
-          }, el("strong", {}, row.name), el("span", { class: "watch-code" }, row.symbol))),
-          cell(number(row.bar?.close)), cell(signed(row.bar?.change_pct, "%"), color(row.bar?.change_pct)),
-          cell(signed(row.relative_percentage_points), color(row.relative_percentage_points)),
-          cell(turnover(row.bar, "volume")), cell(turnover(row.bar, "amount")),
-        )),
-      }),
-      el("p", { class: "card-sub" }, "相对百分点为行业同日涨跌幅减沪深 300 同日涨跌幅。量额按亿股、亿元展示；待核口径单列原值。"),
-    );
+    const base = benchmarks[themeState.basis || "000300.SH"];
+    const days = Number(themeState.window || 5);
+    const sort = themeState.sort || "excess";
+    const rows = group.rows.map(row => {
+      const prices = Object.fromEntries(row.trend.filter(p => p.industry?.close > 0).map(p => [p.trade_date, Number(p.industry.close)]));
+      const comparison = aligned(prices, base?.closes, days);
+      const amounts = row.trend.slice(-days-1).map(p => amount(p.industry));
+      const prior = amounts.slice(0,-1);
+      const mean = prior.length === days && prior.every(n => n != null) ? prior.reduce((a,b) => a+b,0)/days : null;
+      return {row, ...comparison, volume: mean > 0 && amounts.at(-1) != null ? amounts.at(-1)/mean-1 : null};
+    }).sort((a,b) => (b[sort] ?? -Infinity) - (a[sort] ?? -Infinity));
+    master.replaceChildren(el("div", {class:"card-head"}, el("h2", {}, "行业表现"), classification),
+      el("div", {class:"actions"}, basis, windowControl, sorting),
+      el("small", {}, "实心为行业超额，空心为基准收益 · 量能为当日相对前期均额变化"),
+      comparisonRows(rows.map(item => ({
+        label: el("button", {type:"button", class:"market-row-label", "aria-pressed":String(item.row === selected),
+          onclick: () => { themeState.selectedSymbol = item.row.symbol; paint(); }}, item.row.name),
+        actual:item.excess, base:item.base,
+        note: (item.end || "未取得") + " · 行业 " + percent(item.actual) + " · 量能 " + percent(item.volume)
+      }))),
+      rows.some(item => item[sort] == null) ? gap("部分行业区间读数", "仅阻断相应行业该项排序", "同步同窗收盘与同口径成交额。") : null);
     const trend = new Map(selected.trend.map(point => [point.trade_date, point]));
     const points = report.trend_dates.slice(-Number(range.value))
       .filter(day => day >= selected.identity.effective_start)
