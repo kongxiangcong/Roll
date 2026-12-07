@@ -59,9 +59,6 @@ function renderDisclosureSource(record) {
   return el("div", { class: "stack" },
     el("div", { class: "etf-report-meta muted" },
       el("span", {}, `披露日 ${record.disclosed_date || "未知"}`),
-      el("span", {}, `公开时刻 ${record.disclosed_at ? disclosureTimeFormat.format(new Date(record.disclosed_at)) : "未知"}`),
-      el("span", {}, `Roll 取得 ${disclosureTimeFormat.format(new Date(record.received_at))}`),
-      el("span", {}, `本口径可见 ${disclosureTimeFormat.format(new Date(record.selected_available_at))}`),
     ),
     el("div", { class: "etf-evidence-line" }, evidenceLink(record.source_ref, record.title),
       el("span", { class: "card-sub" }, record.source_locator)),
@@ -139,7 +136,7 @@ export function renderEtfSummary(report, { selectTradeDate }) {
     el("div", { class: "etf-report-header" },
       el("div", {},
         el("h1", {}, basket.name),
-        el("p", { class: "card-sub" }, `版本 ${basket.version} · ${disclosed ? "按所选时点的实名披露" : "按固定名单回看"}`),
+        el("p", { class: "card-sub" }, `${disclosed ? "按所选时点的实名披露" : "按固定名单回看"}`),
       ),
       evidenceLink(basket.basket_sample_ref, "对照名单"),
     ),
@@ -147,7 +144,6 @@ export function renderEtfSummary(report, { selectTradeDate }) {
       el("span", {}, `观察交易日 ${report.trade_date}`),
       el("span", {}, `数据日 ${report.data_date || "暂无"}`),
       el("span", {}, `查看日期 ${report.view_date}`),
-      report.updated_at ? el("span", {}, `本地取得 ${timeFormat.format(new Date(report.updated_at))}`) : null,
     ),
     el("div", { class: "etf-report-metrics" },
       metric("估算净申赎（亿元）", number(summary.flow_display_yi), flowStatus(summary), signClass(summary.flow_display_yi)),
@@ -243,7 +239,6 @@ function renderInputEvidence(label, day, field) {
       el("span", {}, SOURCES[field.selected.source] || field.selected.source),
       el("span", { class: "num" }, `${field.selected.payload.raw_value ?? field.selected.payload.value} ${field.selected.payload.raw_unit ?? field.selected.unit}`),
       evidenceLink(field.selected.source_ref),
-      el("span", { class: "card-sub" }, `实际取得 ${timeFormat.format(new Date(field.selected.received_at))}`),
       field.selected.payload.disclosed_date ? el("span", { class: "card-sub" },
         `披露日 ${field.selected.payload.disclosed_date}`) : null,
     ) : el("span", { class: "muted" }, STATUS_NAMES[field.status] || field.status),
@@ -396,10 +391,10 @@ export function readEtfReport(api, tradeDate, themeState) {
 function renderBasketVersions(versions, report, { themeState, refresh }) {
   const frozen = Boolean(report?.report_id);
   const version = frozen ? report.basket.version : themeState.basketVersion;
-  const choices = versions.map(item => el("option", { value: item.version }, `${item.name}（${item.version}）`));
+  const choices = versions.map(item => el("option", { value: item.version }, `${item.name}`));
   if (version && !versions.some(item => item.version === version)) {
     choices.push(el("option", { value: version, disabled: true },
-      frozen ? `${report.basket.name}（${version}）` : `截止时刻未提供所选版本（${version}）`));
+      frozen ? `${report.basket.name}` : `所选时点缺少该名单`));
   }
   const select = el("select", {
     id: "etf-basket-version", disabled: frozen,
@@ -454,7 +449,7 @@ export function renderEtfBasketReports(report, context, status, versions) {
           el("td", { class: `num ${signClass(summary.flow_display_yi)}` }, number(summary.flow_display_yi)));
       }),
     }),
-    el("p", { class: "card-sub" }, `披露规则池截止 ${disclosureTimeFormat.format(new Date(report.disclosures.cutoff))}`,
+    el("p", { class: "card-sub" }, `披露规则池截至 ${report.disclosures.cutoff.slice(0,10)}`,
       report.disclosures.availability_assumption === "date_only_next_day_shanghai_and_catalog_listing_period"
         ? " · 披露时点重建，只有披露日的原件自上海时间次日零点可见" : null),
   ) : null;

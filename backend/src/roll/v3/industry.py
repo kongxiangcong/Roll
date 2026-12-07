@@ -4,12 +4,11 @@ from collections import defaultdict
 from datetime import date, time, timedelta
 from decimal import Decimal, InvalidOperation
 from itertools import groupby
-import json
 
 from roll.market.calendar import extended_sessions, is_session, latest_session, SSE_HISTORICAL_HOLIDAYS
 from roll.v3.industry_sources import _full_bar
-from roll.v3.market import DEFAULT_SOURCE_PRIORITY, LIVE_RUN, _SCHEMA, _choose, _visible_at, utc_timestamp
-from roll.v3.overview import BENCHMARK_SYMBOL, market_trade_dates
+from roll.v3.market import DEFAULT_SOURCE_PRIORITY, LIVE_RUN, _SCHEMA, _choose, utc_timestamp
+from roll.v3.overview import BENCHMARK_SYMBOL, latest_visible_bar, market_trade_dates
 from roll.v3.storage import database, ensure_schema, instant
 
 
@@ -28,10 +27,9 @@ def benchmark_closes(db, sessions, cutoff):
                               (symbol, sessions[0], sessions[-1]))
         closes = {}
         for day, rows in groupby(versions, lambda row: row["trade_date"]):
-            row = next((r for r in rows if (at := _visible_at(r, {"use_mode": LIVE_RUN})) and at <= cutoff), None)
-            if row is None or row["withdrawn"]:
+            payload = latest_visible_bar(rows, cutoff)
+            if not payload:
                 continue
-            payload = json.loads(row["payload"])
             close = _decimal(payload.get("close"), positive=True)
             if close and payload.get("trading_status") != "suspended":
                 closes[day] = float(close)

@@ -196,5 +196,10 @@ def build_etf_history_report(data_dir, *, trade_date=None, index_code=None, symb
         'listing_date': identity['listing_date'] if symbol else None,
         'snapshot': snapshot, 'report_id': report_id, 'use_mode': snapshot['use_mode'],
         'windows': _window_totals(calendar, {report['trade_date']: report for report in daily}, first_data),
+        'recent_groups': {
+            report['trade_date']: {group['index_code']: {
+                field: group['summary'][field] for field in ('flow_status', 'flow_cny')
+            } for group in report['groups']} for report in daily[-20:]
+        } if not grouped else {},
         'days': [_day_summary(report, candles.get(report['trade_date'])) for report in daily],
     }

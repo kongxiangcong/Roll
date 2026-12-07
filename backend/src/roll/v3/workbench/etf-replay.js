@@ -72,7 +72,7 @@ export function renderEtfReplay({ api, themeState, refresh, selectTradeDate }, r
       const saved = await api("/api/market/etf/reports");
       reports.replaceChildren(el("option", { value: "" }, "选择报表"),
         ...saved.map(item => el("option", { value: item.report_id }, [
-          item.trade_date, item.basket_version, item.as_of && displayTime(item.as_of),
+          item.trade_date, item.use_mode === RECONSTRUCTED_MODE ? "披露时点重建" : "按实际取得",
         ].filter(Boolean).join(" · "))));
       reports.value = themeState.reportId || "";
     } catch (err) { status.textContent = err.message; }
@@ -103,7 +103,6 @@ export function renderEtfReplay({ api, themeState, refresh, selectTradeDate }, r
     report ? el("p", { class: "card-sub" }, [
       report.report_id ? "已保存" : null,
       report.use_mode === RECONSTRUCTED_MODE ? "披露时点重建" : "按实际取得",
-      `截止 ${displayTime(report.as_of)}`,
       report.availability_assumption,
     ].filter(Boolean).join(" · ")) : null,
     status,
