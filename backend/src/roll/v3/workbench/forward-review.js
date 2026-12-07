@@ -1,8 +1,6 @@
 import { el } from "./market-view.js";
 import { reasonLabel } from "./plan-revision.js";
 
-const localTime = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short" });
-
 const actions = {
   "review register": "核对并登记当日计划",
   "review settle": "处理到期影子结算",
@@ -83,7 +81,12 @@ export function forwardPanel({ api, bookId, reviewMode, symbol, notify, refresh 
           el("p", {}, review.status === "ready" ? "前向观察已完成" : "前向观察待补"),
           el("ul", {}, review.blocking_reasons.map(reason => el("li", {}, reason))),
           review.status === "ready" && review.signoff_id
-            ? el("code", {}, `roll strategy forward-result ${version} ${review.signoff_id} <pass|fail|insufficient>`) : null);
+            ? el("button", { type: "button", class: "btn btn-sm", onclick: async () => {
+              try {
+                await navigator.clipboard.writeText(`roll strategy forward-result ${version} ${review.signoff_id} <pass|fail|insufficient>`);
+                notify("已复制前向复核命令");
+              } catch (err) { notify(err.message, true); }
+            } }, "复制前向复核命令") : null);
       } catch (err) { if (strategy.value === version) strategyAudit.textContent = err.message; }
     });
     const account = report.account;

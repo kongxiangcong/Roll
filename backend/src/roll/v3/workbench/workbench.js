@@ -277,6 +277,12 @@ function reserveEditor(bookId, budget) {
 
 async function renderOverview() {
   const bookId = state.bookId;
+  function refreshAccount() {
+    if (state.bookId === bookId && state.view === "overview") {
+      overviewReturn = null;
+      return render();
+    }
+  }
   const origin = overviewReturn;
   const ov = origin?.overview ?? await api("/api/overview", { params: { book_id: bookId } });
   if (state.view !== "overview" || bookId !== state.bookId) return;
@@ -331,7 +337,7 @@ async function renderOverview() {
     ...(ov.risk_exits || []).map(t => el("div", { class: "strip" },
       el("strong", {}, `${t.symbol} · 待执行风险退出 ${t.remaining_quantity} 股`),
       el("p", {}, (t.basis?.triggers || []).map(r => r.id).join("、") || t.basis?.thesis_status),
-      accountEntry(api, bookId, t.symbol, showToast, { plan_id: t.plan_id }),
+      accountEntry(api, bookId, t.symbol, showToast, { plan_id: t.plan_id }, refreshAccount),
       el("button", { class: "btn btn-sm", onclick: async () => {
         if (!confirm("单独撤销该账户的剩余风险退出目标？")) return;
         try { await api(`/api/account/${bookId}/risk-exits/${t.plan_id}/cancel`, { method: "POST" }); render(); }
@@ -372,7 +378,7 @@ async function renderOverview() {
     return el("div", {class:"stack"}, strategy, why, el("div", { class: "actions" },
     el("a", { class: "btn btn-primary", href: "#lab/" + encodeURIComponent(row.symbol) }, "个股研究"),
     el("a", { class: "btn", href: "#decision/" + encodeURIComponent(row.symbol) }, "查看预案"),
-    accountEntry(api, bookId, row.symbol, showToast)));
+    accountEntry(api, bookId, row.symbol, showToast, {}, refreshAccount)));
   }, stockLookup(), todaySymbol, symbol => { todaySymbol = symbol; });
   const update = el("details", {}, el("summary", {}, "更新账户"),
     cashEventForm(acct, async data => {
@@ -665,7 +671,11 @@ function symbolBar(watchlist, targetView) {
     items.map(item => el("button", {
       type: "button",
       class: `chip ${item.symbol === state.symbol ? "active" : ""}`,
-      onclick: () => go(targetView, item.symbol),
+      onclick: () => {
+        if (targetView === "decision" && location.hash.endsWith("/forward")) {
+          location.hash = `#decision/${encodeURIComponent(item.symbol)}/forward`;
+        } else go(targetView, item.symbol);
+      },
     }, item.name)),
   );
 }
@@ -1008,7 +1018,7 @@ async function renderLab() {
 }
 
 function thesisCard(dossier) {
-  return el("section", { class: "card stack thesis-card", "aria-label": "当前生效逻辑" },
+  return el("section", { class: "card stack thesis-card", "aria-label": "当前生效逻辑", "data-dossier":dossier?.version },
     el("div", { class: "card-head" },
       el("span", { class: "card-title" }, "当前生效逻辑"),
       dossier ? el("span", { class: "muted num" }, "有效至 " + (dossier.valid_until?.slice(0,10) || "未取得")) : null,

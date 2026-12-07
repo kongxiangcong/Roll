@@ -192,7 +192,7 @@ def save_and_confirm(page, card):
     assert published["receipts"]["subjective"] is None
     card.get_by_label("预案确认人", exact=True).fill("条款审阅人")
     signed = click_receipt(page, button(card, "确认预案生效"), "/confirm")
-    expect(card).to_contain_text("预案确认回执")
+    expect(card).to_contain_text("预案已确认")
     return signed["receipts"]
 
 
@@ -209,7 +209,7 @@ def initial_proposal(page, api, symbol, briefs):
     result = card.get_attribute("data-result-id")
     context = card.get_by_role("region", name="市场环境简报")
     for brief in briefs.values():
-        expect(context).to_contain_text(brief)
+        expect(context.locator(f'[data-result-id="{brief}"]')).to_be_visible()
     expect(context).to_contain_text("中期 · 缺少")
     expect(context).to_contain_text("supported")
     fields = card.get_by_role("region", name="逐字段建议")
@@ -238,7 +238,7 @@ def initial_proposal(page, api, symbol, briefs):
         assert Decimal(overview["account_summary"]["cash_available_to_allocate"]) == 40000
 
     price, stop, _ = STOCKS[symbol]
-    for label, value in (("版本", symbol + "-1"), ("入场价下限", str(price - 1)), ("入场价上限", str(price)),
+    for label, value in (("草稿名称", symbol + "-1"), ("入场价下限", str(price - 1)), ("入场价上限", str(price)),
                          ("硬止损价", str(stop)), ("止盈价", str(price + 3)), ("失效条件字段", "thesis_status"),
                          ("失效条件阈值", "broken"), ("预案有效期截止", "2026-12-17T16:00")):
         card.get_by_label(label, exact=True).fill(value)
@@ -280,8 +280,8 @@ def test_chromium_rechecks_only_after_review_and_replays_both_cash_and_risk_deci
             assert Decimal(p["comparison"]["drawdown"]["remaining"]) == 800
         bank_rules = page.get_by_role("region", name=BANK + " 规则候选")
         expect(bank_rules).to_contain_text("策略未获主动决策准入")
-        expect(bank_rules).to_contain_text(versions[BANK])
-        expect(bank_rules).not_to_contain_text(versions[COPPER])
+        expect(bank_rules.locator("[data-strategy]").first).to_have_attribute("data-strategy", versions[BANK])
+        expect(bank_rules.locator(f'[data-strategy="{versions[COPPER]}"]')).to_have_count(0)
         for symbol in STOCKS:
             page.get_by_label("组合选择 " + symbol).check()
         button(page, "确认所选组合").click()

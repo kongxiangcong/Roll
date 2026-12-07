@@ -200,7 +200,7 @@ export function decisionFlow({ api, book, simulated = false, symbol, watchlist, 
     el("div", { class: "actions" }, submitAnnouncement, button("查看待核实事项", loadConditions)), controls, announcements.root);
 }
 
-export function accountEntry(api, book, symbol, notify, plan = {}) {
+export function accountEntry(api, book, symbol, notify, plan = {}, onRecorded) {
   const field = (label, value = "") => el("label", {}, label, el("input", { value, "aria-label": label }));
   const id = field("券商流水标识"), occurred = field("发生时间"), qty = field("实际股数"), price = field("成交价");
   const fee = field("费用", "0"), version = el("label", {}, "下单时的计划", el("select", {"aria-label":"下单时的计划"}, el("option",{value:""},"自主录入"))), order = field("券商委托标识");
@@ -244,7 +244,11 @@ export function accountEntry(api, book, symbol, notify, plan = {}) {
         if (val(frozen)) data.broker_frozen = val(frozen);
         if (val(available)) data.broker_available_cash = val(available);
       }
-      try { await api(`/api/account/${encodeURIComponent(book)}/${path}`, { method: "POST", body: data }); notify("已登记"); }
+      try {
+        await api(`/api/account/${encodeURIComponent(book)}/${path}`, { method: "POST", body: data });
+        notify("已登记");
+        await onRecorded?.();
+      }
       catch (err) { notify(err.message, true); }
     } }, kind, id, occurred, version, qty, price, fee, order, frozen, available,
     el("button", { type: "submit", class: "btn btn-sm" }, "保存账户事实")));

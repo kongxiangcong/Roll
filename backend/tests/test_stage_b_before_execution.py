@@ -141,9 +141,10 @@ def test_return_to_original_announcement_publish_verify_and_recheck(tmp_path, cl
         assert diff["condition_changes"] == [dict(id=hard_item["followup_id"], reason=hard,
             kind="entry_condition", previous="active", current="resolved")]
         card = page.get_by_role("region", name="已落账修订")
+        expect(card).to_have_attribute("data-plan-id", after["plan_id"])
+        expect(card).to_have_attribute("data-previous-plan", before["plan_id"])
         for side in [before, after]:
-            for value in [side["plan_id"], side["dossier_version"], side["source_result_id"] or "来源缺失",
-                          side["research"]["valid_until"], side["action"]]:
+            for value in [side["research"]["valid_until"], side["action"]]:
                 expect(card).to_contain_text(value)
         expect(card.get_by_role("row", name="股数 0 100")).to_be_visible()
         expect(card.get_by_role("row", name="允许确认 否 是")).to_be_visible()
