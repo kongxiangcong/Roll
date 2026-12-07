@@ -42,7 +42,7 @@ def research_visible_at(row, snapshot):
         # Native price/industry imports use receipt as their live consumption time.
         # Normalized scenario feeds carry their own explicit availability contract.
         if (not available and snapshot.get("selection_rules_version") != LEGACY_RESEARCH_RULES
-                and row["series"] in ("daily_bar", "adjustment_factor", "industry_membership")
+                and row["series"] in ("daily_bar", "stock:turnover_rate", "adjustment_factor", "industry_membership")
                 and "scenario_unit" not in payload):
             available = actual
         if row["reconstruction_only"] or not available:

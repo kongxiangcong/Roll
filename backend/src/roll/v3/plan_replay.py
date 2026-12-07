@@ -130,7 +130,7 @@ def replay_legacy(data_dir, db, ledger, plan):
                           reservations=tuple(r for _, r in balances if r.quantity or r.remaining),
                           allow_price_only="PRICE_ONLY_SIMULATION" in plan["reasons"]["P2"])
     data = _load_inputs(data_dir, market, symbols, registry, cutoff.date().isoformat(), plan["session"],
-                        cutoff, rules, db, market_cutoff=min(cutoff, instant(market["as_of"])))
+                        cutoff, rules, db, market_cutoff=min(cutoff, instant(market["as_of"])), legacy_industry=True)
     published_ids = {receipt["plan_id"] for receipt in cohort}
     exits = {item["symbol"]: item for item in exit_targets(data_dir, book, cutoff, db)
              if item["plan_id"] not in published_ids}

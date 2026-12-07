@@ -225,12 +225,16 @@ def harness_request(manifest):
 
 
 def read_reply(output, public, response_model):
-    from roll.v3.research_scenarios import ScenarioReply
-
     if not output.is_file():
         raise HarnessFailure("invalid_response", "助手正常退出但没有最终回包")
+    return parse_reply(output.read_bytes(), public, response_model)
+
+
+def parse_reply(content, public, response_model):
+    from roll.v3.research_scenarios import ScenarioReply
+
     try:
-        validated = response_model.model_validate_json(output.read_bytes(), strict=True)
+        validated = response_model.model_validate_json(content, strict=True)
         reply = validated.model_dump(exclude_unset=response_model is ScenarioReply)
     except ValueError:
         raise HarnessFailure("invalid_response", "助手最终回包与本次研究要求的格式不符") from None

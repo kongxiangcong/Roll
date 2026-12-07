@@ -9,8 +9,8 @@ import httpx
 
 from roll.config import load_runtime_environment
 from roll.market.calendar import extended_sessions, lookback_sessions
-from roll.v3.market import available_dates
-from roll.v3.market_sources import FUYAO, INDUSTRY_PROXY, TENCENT_KLINE, _bars, _factors, _tencent_bars
+from roll.v3.market import available_dates, stock_turnover_applies
+from roll.v3.market_sources import FUYAO, INDUSTRY_PROXY, TENCENT_KLINE, _bars, _factors, _tencent_bars, fetch_turnover
 from roll.v3.research_short import INDICES
 from roll.v3.public_receipts import source_receipt
 from roll.v3.storage import database, instant, sessions, timestamp
@@ -257,6 +257,32 @@ def collect_short(request, *, client, clock, data_dir, commit=None, benchmark_re
         else:
             observations.append(row)
     receipts = []
+    targets = set(request.get("watch_symbols", ()))
+    if request["target_type"] == "stock" and "daily_bar" in deps:
+        targets.add(request["target_id"])
+    for symbol in sorted(targets):
+        if not stock_turnover_applies(symbol):
+            continue
+        window = next((w for w in request.get("scope", ()) if w["series"] == "daily_bar"
+                       and w["symbol"] == symbol), {})
+        start = window.get("start", "2020-01-02")
+        with database(data_dir) as db:
+            stored = {r[0] for r in db.execute("SELECT DISTINCT trade_date FROM observation WHERE "
+                "series='daily_bar' AND symbol=? AND trade_date BETWEEN ? AND ?", (symbol, start, closed))}
+            known = {r[0] for r in db.execute("SELECT trade_date FROM observation WHERE "
+                "series='stock:turnover_rate' AND symbol=? AND source='eastmoney'", (symbol,))}
+        dates = (stored | {day for code, day in quotes if code == symbol}) - known
+        if not dates:
+            continue
+        try:
+            fetched = fetch_turnover(client, symbol, dates, clock)
+            native.extend(fetched)
+            remaining = sorted(dates - {r["trade_date"] for r in fetched})
+            receipts.append(dict(series="stock:turnover_rate", source="eastmoney", symbol=symbol,
+                                 status="partial" if remaining else "obtained", remaining_periods=remaining))
+        except SOURCE_ERRORS as error:
+            receipts.append(dict(series="stock:turnover_rate", source="eastmoney", symbol=symbol,
+                                 status="fetch_failed", error=type(error).__name__, remaining_periods=sorted(dates)))
     if margin_window:
         receipts.append(source_receipt("上交所", "market:margin_buy", margin_window,
                                        set(margin_days) | cached | set(unpublished), cached, completed,

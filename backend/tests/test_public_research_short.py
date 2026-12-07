@@ -241,7 +241,8 @@ def test_timeout_or_malformed_quotes_end_the_fuyao_batch(tmp_path, monkeypatch):
                 return httpx.Response(200, text="<title>验证码</title>")
             return httpx.Response(403)
         result = run(["research", "run", "market", "CN", "--scenario", "market_short"],
-                     data_dir=tmp_path/failure, clock=lambda: "2026-11-27T19:00:00+08:00", transport=httpx.MockTransport(source))
+                     data_dir=tmp_path/failure, clock=lambda: "2026-11-27T19:00:00+08:00", transport=httpx.MockTransport(source),
+                     scenario_executor=OfflineExecutor())
         assert result["status"] == "insufficient_evidence"
         if failure == "wrong_data_type":
             assert any(path.endswith("/performance/nav") for path in calls), calls

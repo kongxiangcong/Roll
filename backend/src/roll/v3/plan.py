@@ -478,12 +478,12 @@ def _daily_status(rows, dates):
     return "range"
 
 
-def _load_inputs(data_dir, snapshot, symbols, registry, day, session, cutoff, rules, db, *, market_cutoff):
+def _load_inputs(data_dir, snapshot, symbols, registry, day, session, cutoff, rules, db, *, market_cutoff, legacy_industry=False):
     snapshot_id = snapshot["snapshot_id"]
     begin = max(date.fromisoformat(day) - timedelta(days=40), date(2013, 1, 1)).isoformat()
     extension = snapshot.get("calendar_extension") or extended_sessions(db)
     regime_dates = list(sessions(begin, day, extension))[-21:]
-    industries = {symbol: industry_at(data_dir, snapshot_id, symbol, day, market_cutoff, db) for symbol in symbols}
+    industries = {symbol: industry_at(data_dir, snapshot_id, symbol, day, market_cutoff, db, legacy=legacy_industry) for symbol in symbols}
     scope = set(symbols) | ({DEFAULT_BENCHMARK} | set(industries.values())) - {None}
     observations = {
         symbol: read_snapshot(data_dir, snapshot_id, symbol=symbol, start=begin, end=day,

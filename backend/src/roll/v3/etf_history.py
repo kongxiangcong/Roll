@@ -160,7 +160,10 @@ def build_etf_history_report(data_dir, *, trade_date=None, index_code=None, symb
             raise ValueError('所选指数或基金不在篮子内')
         identity = members[0]
         grouped = index_code is not None or symbol is not None
-        index_symbol = identity['index_symbol'] if grouped else BENCHMARK_SYMBOL
+        # 部分跟踪指数（如 MSCI 系列 746059）不由沪深交易所编制，篮子清单里没有已核验的
+        # index_symbol。此时用 index_code 作为观察项的 symbol 取数，避免整组 OHLC 直接缺空。
+        index_symbol = ((identity['index_symbol'] or identity['index_code'])
+                        if grouped else BENCHMARK_SYMBOL)
         extension = frozenset(context.get('calendar_extension', ()))
         calendar = etf_history_calendar(trade_date, extension)
         first = min(days[0] for days in calendar.values())

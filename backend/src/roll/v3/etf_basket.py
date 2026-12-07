@@ -43,7 +43,11 @@ def etf_history_scope(members, trade_date, *, earliest_input_date=None, extensio
     calendar = etf_history_calendar(trade_date, extension)
     first = min(days[0] for days in calendar.values())
     symbols = {member['symbol'] for member in members}
-    indexes = {BENCHMARK_SYMBOL, *(member['index_symbol'] for member in members if member['index_symbol'])}
+    # 无已核验 index_symbol 的跟踪指数（MSCI 746059）退回用 index_code 立 scope，
+    # 否则该组 OHLC 永远不会进入快照，图上恒为缺口。
+    indexes = {BENCHMARK_SYMBOL,
+               *((member['index_symbol'] or member['index_code']) for member in members
+                 if member['index_symbol'] or member['index_code'])}
     # Earlier frozen drill-downs recompute their own chart windows using the same waterline.
     index_start = f'{min(SSE_HISTORICAL_HOLIDAYS)}-01-01'
     return (

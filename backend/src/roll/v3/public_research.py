@@ -27,6 +27,12 @@ class PublicResearchProvider:
             collectors.append(collect_short)
         if "market:etf_flow" in series:
             collectors.append(collect_etf)
+        if "commodity:copper" in series and request["target_id"] == "600362.SH":
+            from roll.v3.public_macro import collect_copper
+            collectors.append(collect_copper)
+        from roll.v3.public_long import FRED_SERIES, collect_fred
+        if series.intersection(FRED_SERIES):
+            collectors.append(collect_fred)
         if series & {"valuation:000300.SH:pe_ttm", "macro:cn10y"}:
             from roll.v3.public_long import collect_long
             collectors.append(collect_long)
@@ -71,4 +77,5 @@ class PublicResearchProvider:
 def research_service(data_dir, *, research_provider=None, transport=None, clock=instant, **options):
     if research_provider is None and os.environ.get("ROLL_ENV") != "test":
         research_provider = PublicResearchProvider(data_dir, clock, transport)
-    return ResearchService(data_dir, provider=research_provider, clock=clock, **options)
+    return ResearchService(data_dir, provider=research_provider, clock=clock,
+                           resolve_executor=os.environ.get("ROLL_ENV") != "test", **options)

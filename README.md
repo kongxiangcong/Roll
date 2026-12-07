@@ -1,6 +1,8 @@
 # Roll 投研台
 
-Roll 使用本地 SQLite 保存行情版本、研究档案、实验、账户和计划。CLI 和网页使用同一应用。缺省数据库文件为 Linux/macOS 的 `~/.local/share/roll/roll-v3.sqlite3` 或 Windows 的 `%LOCALAPPDATA%\Roll\roll-v3.sqlite3`。用 `ROLL_DATA_DIR` 或位置靠前的 `roll --data-dir DIR` 选择独立目录。
+Roll 使用本地 SQLite 保存行情版本、研究档案、实验、账户和计划。CLI 和网页使用同一应用。源码工作区默认使用 `.roll-data/roll-v3.sqlite3`。独立安装时，缺省数据库文件为 Linux/macOS 的 `~/.local/share/roll/roll-v3.sqlite3` 或 Windows 的 `%LOCALAPPDATA%\Roll\roll-v3.sqlite3`。用 `ROLL_DATA_DIR` 或位置靠前的 `roll --data-dir DIR` 选择独立目录。
+
+交付历史已迁入同一工作库，可用 `roll history list` 查看标识，使用 `roll history market <ID>`、`roll history research <ID>`、`roll history account <ID>` 或 `roll history log real` 回放。数据范围及接口核验见[数据审计](docs/design/data/data-gap-audit.md)。
 
 ## 运行
 
@@ -18,6 +20,8 @@ uv run --project backend --locked roll serve
 
 ## 同步与研究
 
+选择 Codex 研究助手后，使用的模型为 `gpt-6.2-astra`。Windows 原生执行使用 PATH 中的 `codex.exe`，当前适配版本为 `codex-cli 0.173.0-alpha.4.1`。可在 PowerShell 运行 `codex.exe --version` 核对。执行器支持本机 Codex 的 ChatGPT 登录，也可读取 `CODEX_API_KEY` 或 `OPENAI_API_KEY`。
+
 ```sh
 roll market sync 600362.SH 000300.SH 512400.SH --start 2020-01-02
 roll research sync-industry --start 2020-01-02
@@ -33,6 +37,8 @@ roll market import config/research/600362.SH/2026q3-cashflow-observation.json
 行业表的量额使用亿股、亿元。Investoday 的股、元除以一亿；申万 `trend` 日行情沿用原数值。两源对账样本为基础化工 801030.SI 在 2025-12-01、2026-11-26 的历史行情，两天的成交量与成交额比例均为一亿。未经核实的接口单位在单元格内保留来源口径及原值。
 
 用 `roll market freeze` 指定证券、区间、序列和用途，输出快照标识。以 `roll research export 600362.SH --snapshot ID` 获取冻结的多周期指标与覆盖。三种用途分别支持严格历史时点、显式假设下的历史重建，以及包含实际取得时间约束的日常运行。已冻结输出可离线读取。
+
+实时场景研究可在工作台的研究助手设置中选择 DeepSeek，或运行 `roll research run market CN --scenario market_short --executor deepseek`。DeepSeek 读取 `DEEPSEEK_API_KEY`，只接收该次冻结的公开输入。离线演练使用 `--executor offline --purpose RECONSTRUCTED_RESEARCH`。趋势验收使用 `roll market freeze 标的 --start 开发起日 --end 验收末日 --experiment` 准备四类序列范围。
 
 从单只股票开始可用 `roll research task run 600362.SH`。默认以当前时点冻结本地公开行情，从最近的个股收盘记录开始初研。研究助手配置决定实际执行方式，离线演练可指定 `--executor offline`。行情不足时任务返回证据缺口。草稿经人工发布后才进入盘后裁决。
 

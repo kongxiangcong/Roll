@@ -136,6 +136,9 @@ def collect_stock(request, *, client, clock, data_dir):
             except SOURCE_ERRORS as error:
                 failure("industry_membership", "申万行业归属与有效期", error, publisher=True)
         observations.extend(members)
+        if missing and not token and len(gaps) == offset:
+            gaps.append(dict(series="industry_membership", reason="source_unconnected",
+                             required_evidence=f"{target} 历史归属缺少 Tushare 数据连接"))
         if missing and members:
             ranges = "、".join(f"{left} 至 {right}" for left, right in missing)
             gaps.append(dict(series="industry_membership", reason="fetch_failed",
@@ -147,7 +150,7 @@ def collect_stock(request, *, client, clock, data_dir):
         if missing == [[start, end]]:
             status = "fetch_failed"
         receipts.append(dict(series="industry_membership", symbol=target, status=status,
-                             window=[start, end], remaining_intervals=missing,
+                             window=[start, end], remaining_intervals=missing, history_source_configured=bool(token),
                              source=sorted({r["source"] for r in members}), failures=failures, intervals=intervals))
         for interval in intervals:
             days = {day for day in sync_days if interval["effective_start"] <= day <= interval["effective_end"]}

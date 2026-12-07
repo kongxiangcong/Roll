@@ -3,13 +3,13 @@ from roll.v3.decision_controls import conditions
 from roll.v3.etf_basket import build_etf_daily_report
 from roll.v3.etf_observations import DISCLOSURE_SERIES, ETF_SERIES
 from roll.v3.industry import build_industry_report
-from roll.v3.market import append_observations
+from roll.v3.market import append_observations, read_snapshot
 from roll.v3.overview import build_market_watchlist, tracked_symbols
 from roll.v3.research_local_inputs import imported_documents
 from roll.v3.research_materials import material_records
-from roll.v3.research_series import _observation_records, acquire_series, series_request, storage_key
+from roll.v3.research_series import _selection, _public_rows, _observation_records, acquire_series, series_request, storage_key
 from roll.v3.review import DecisionLedger
-from roll.v3.storage import timestamp
+from roll.v3.storage import database, timestamp
 
 
 def _sync_dependencies(service):
@@ -78,7 +78,35 @@ def prepare_sync(service, request, *, acquire=True, completion_clock=None):
     status = {symbol: {**service.stock_status(symbol, as_of=cutoff, purpose=request["purpose"]),
                        "has_open_condition": bool(open_conditions[symbol]), "has_followup": bool(followups[symbol])}
               for symbol in symbols}
-    reports = dict(source_receipts=batch.get("source_receipts", []), ingestion=ingestion, watchlist=watchlist, industry=build_industry_report(path, as_of=cutoff),
+    # Use the same cutoff and visibility rules as the research read. Include empty declared series.
+    with database(path) as db:
+        scope = [dict(series=r[0], symbol=r[1], start=r[2], end=cutoff[:10]) for r in db.execute(
+            "SELECT series,symbol,min(trade_date) FROM observation WHERE series='daily_bar' AND trade_date<=? "
+            "GROUP BY series,symbol", (cutoff[:10],))]
+    covered = {(w["series"], w["symbol"]) for w in scope}
+    for dep in deps:
+        series, symbol = storage_key(dep["series"], request["target_id"])
+        if (series, symbol) not in covered:
+            scope.append(dict(series=series, symbol=symbol, start=dep.get("history_start") or "1990-01-01", end=cutoff[:10]))
+            covered.add((series, symbol))
+    selection = _selection(path, {**request, "as_of": cutoff}, scope)
+    view = read_snapshot(path, selection, series=None)
+    coverage = view["coverage"]
+    mapping = {storage_key(dep["series"], request["target_id"]): dep["series"] for dep in deps}
+    market_rows, _ = _public_rows({"observations": [r for r in view["observations"]
+        if (r["series"], r["symbol"]) in mapping]}, mapping, None)
+    from roll.v3.research_horizons import CREDIT, DEMAND, calculate_mid, calculate_long
+    from roll.v3.research_short import calculate_short
+    monthly = calculate_mid(market_rows)["series"]
+    core_depth = {key: dict(periods=monthly.get(key, {}).get("comparable_months", 0), threshold=12,
+                            sufficient=monthly.get(key, {}).get("comparable_months", 0) >= 12)
+                  for key in (CREDIT, DEMAND)}
+    long_depth = calculate_long(market_rows).get("depth", {
+        key: dict(periods=0, threshold=n, sufficient=False)
+        for key, n in (("erp_current", 1), ("erp_change", 2), ("erp_seven_years", 84))})
+    short_depth = calculate_short(market_rows, selection["calendar_extension"]).get("depth", {})
+    metric_depth = {**core_depth, **long_depth, **short_depth}
+    reports = dict(coverage=coverage, metric_depth=metric_depth, coverage_max_seq=selection["max_seq"], source_receipts=batch.get("source_receipts", []), ingestion=ingestion, watchlist=watchlist, industry=build_industry_report(path, as_of=cutoff),
                    etf=build_etf_daily_report(path, as_of=cutoff, **etf_options), conditions=open_conditions, followups=followups,
                    stock_status=status)
 

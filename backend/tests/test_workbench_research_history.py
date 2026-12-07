@@ -36,7 +36,7 @@ def test_revision_and_offline_history_in_one_market_column(tmp_path):
         first = columns.nth(1).get_attribute("data-result-id")
         replay = lambda: client.get("/api/research/results", params={"result_id": first}).json()
         original = replay()
-        assert original["raw_reply"]["headline"] == "中期市场环境简报"
+        assert original["raw_reply"]["headline"] == "离线模板 · 中期市场环境简报"
         assert original["gaps"] and original["parent_result_id"] is None
         mid = page.locator('[data-scenario="market_mid"]')
         mid.get_by_label("历史版本").select_option(first)

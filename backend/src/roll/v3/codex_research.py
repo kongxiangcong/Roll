@@ -2,7 +2,6 @@
 import json
 import os
 import platform
-import re
 import shutil
 from pathlib import Path
 
@@ -24,31 +23,39 @@ class CodexExecutor(ResearchHarness):
                        "isolated_home": True, "ephemeral": True, "model_catalog": "bundled, shell disabled"}
 
     def _execute(self, manifest, receipt, data_dir, run_process):
-        executable = shutil.which("codex")
+        executable = shutil.which("codex.exe" if os.name == "nt" else "codex")
         if not executable:
             raise HarnessFailure("configuration", "找不到 codex 可执行文件，请检查 PATH 和安装版本")
-        with runtime_directory(data_dir, receipt["attempt_id"], scenario="public_input" in manifest) as work:
+        with runtime_directory(data_dir, receipt["attempt_id"], scenario=os.name == "nt" or "public_input" in manifest) as work:
             # No project or user configuration, inherited process environment, or session history.
             (work / ".roll-codex-root").touch()
             home = work / "home"
             home.mkdir(mode=0o700)
             env = {"HOME": str(home), "CODEX_HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+            windows = platform.system() == "Windows"
+            if windows:
+                from urllib.request import getproxies
+
+                proxies = getproxies()
+                env.update({k.upper() + "_PROXY": proxies[k] for k in ("http", "https", "no") if proxies.get(k)})
+                env.update({k: os.environ[k] for k in ("SystemRoot", "TEMP", "TMP") if k in os.environ})
+                env.update(USERPROFILE=str(home), APPDATA=str(home), LOCALAPPDATA=str(home),
+                           PATH=os.path.join(env["SystemRoot"], "System32"))
             executable = str(Path(executable).resolve())
             version = run_process([executable, "--version"], cwd=work, env=env)
             actual = version.stdout.decode(errors="replace").strip()
-            if not re.fullmatch(r"codex-cli [0-9]+\.[0-9]+\.[0-9]+", actual):
-                raise HarnessFailure("configuration", "无法核实 Codex CLI 版本")
+            expected = "0.173.0-alpha.4.1" if windows else "0.172.0"
+            if version.returncode or actual != f"codex-cli {expected}":
+                raise HarnessFailure("configuration", f"该权限配置要求 codex-cli {expected}")
             receipt["cli_version"] = actual
-            if version.returncode or actual != "codex-cli 0.172.0":
-                raise HarnessFailure("configuration", f"该权限配置要求 codex-cli 0.172.0，实际版本为 {actual}")
-            if platform.system() != "Linux" or platform.machine() != "x86_64":
-                raise HarnessFailure("configuration", "该权限配置要求 x86_64 Linux")
+            if not windows and (platform.system() != "Linux" or platform.machine() != "x86_64"):
+                raise HarnessFailure("configuration", "当前研究执行器支持 Windows 和 x86_64 Linux")
             public, instructions, response_model, blocked = harness_request(manifest)
             if blocked:
                 return {"gaps": public["unreadable_materials"]}
-            managed = Path("/etc/codex")
+            managed = (Path(os.environ.get("ProgramData", "C:/ProgramData")) / "OpenAI" / "Codex" if windows else Path("/etc/codex"))
             if managed.is_dir() and any(managed.iterdir()):
-                raise HarnessFailure("configuration", "检测到尚未验证的系统 Codex 配置 /etc/codex")
+                raise HarnessFailure("configuration", "检测到尚未验证的系统 Codex 配置")
             configure_model(executable, work, env, run_process, instructions, response_model)
             attach_login(home, env)
             output = work / "last-message"
@@ -60,7 +67,7 @@ class CodexExecutor(ResearchHarness):
             return read_reply(output, public, response_model)
 
 
-MODEL = "gpt-6.2-sol"
+MODEL = "gpt-6.2-astra"
 DISABLED_FEATURES = (
     "shell_tool", "unified_exec", "view_image", "apps", "plugins", "hooks", "code_mode", "code_mode_host",
     "browser_use", "computer_use", "in_app_browser", "image_generation", "multi_agent", "multi_agent_v2",
@@ -114,6 +121,20 @@ def attach_login(home, env):
     key = os.environ.get("CODEX_API_KEY") or os.environ.get("OPENAI_API_KEY")
     if key:
         env["CODEX_API_KEY"] = key
+    elif os.name == "nt" and auth.is_file():
+        # Windows symlinks require privileges. Use a per-attempt login without
+        # sharing refresh credentials or permitting changes to the desktop login.
+        try:
+            account = json.loads(auth.read_bytes())
+            tokens = account["tokens"]
+            if account.get("auth_mode") != "chatgpt" or not tokens["access_token"]:
+                raise ValueError
+            temporary = {"auth_mode": "chatgpt", "OPENAI_API_KEY": None, "last_refresh": account["last_refresh"],
+                         "tokens": {**{k: tokens[k] for k in ("access_token", "account_id", "id_token")},
+                                    "refresh_token": ""}}
+        except (ValueError, KeyError, TypeError):
+            raise HarnessFailure("configuration", "无法读取 Codex 登录，请更新本机登录") from None
+        (home / "auth.json").write_text(json.dumps(temporary), encoding="utf-8")
     elif auth.is_file():
         # This CLI's file credential store updates auth.json in place. Share its
         # locking files as well, while excluding global instructions/plugins.
@@ -129,6 +150,8 @@ def exec_command(executable, work):
             "--strict-config", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
             "--color", "never", "-m", MODEL, "--output-schema", str(work / "response.json"),
             "--output-last-message", str(work / "last-message")]
+    if os.name == "nt":
+        args.extend(["-c", 'windows.sandbox="unelevated"'])
     for feature in DISABLED_FEATURES:
         args.extend(["--disable", feature])
     args.extend(["--enable", "skip_host_skill_discovery"])

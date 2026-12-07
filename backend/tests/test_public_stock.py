@@ -141,7 +141,7 @@ def test_workbench_freezes_late_report_and_industry_then_replays_original(tmp_pa
             "自产铜精矿 | 456" in item["content"] for item in corrected["public_input"]["materials"])
         assert {h["id"]: h["status"] for h in corrected["payload"]["hypotheses"]}["smelting-margin"] == "pending_evidence"
         historic = run(["research", "run", "stock", "600362.SH", "--as-of", "2026-11-26T16:00:00+08:00"],
-                       data_dir=tmp_path, transport=httpx.MockTransport(response), clock=lambda: now[0])
+                       data_dir=tmp_path, scenario_executor=OfflineExecutor(), transport=httpx.MockTransport(response), clock=lambda: now[0])
         assert not historic["public_input"]["materials"]
         other = research(client, "600000")
         assert other["scenario_id"] == "stock_recheck" and other["parent_result_id"] == bank_initial["result_id"]

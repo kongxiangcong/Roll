@@ -135,10 +135,27 @@ def _saved_run(data_dir, reference, *, include_report=True):
     return row
 
 
+def _missing_series(snapshot, symbol, start, end):
+    covered = {item["series"] for item in snapshot["scope"]
+               if item["symbol"] == symbol and item["start"] <= start and item["end"] >= end}
+    return [series for series in SERIES if series not in covered]
+
+
 def _reserve_run(data_dir, run_id, configuration, frozen_at):
     encoded = json_text(configuration)
     with database(data_dir, write=True) as db:
         ensure_schema(db, _SCHEMA)
+        if not configuration["replay_only"] and not db.execute(
+            "SELECT 1 FROM experiment_run WHERE run_id=?", (run_id,)
+        ).fetchone():
+            windows = configuration["protocol"]["windows"]
+            snapshot = configuration["market_snapshot"]
+            end = windows["acceptance"]["end"]
+            missing = _missing_series(snapshot, configuration["symbol"], windows["development"]["start"], end)
+            if missing:
+                raise ValueError(f"实验快照范围不完整：{', '.join(missing)}。请用 market freeze --experiment 重新冻结完整窗口")
+            if snapshot["as_of"] < utc_timestamp(session_time(end, 15, 5)):
+                raise ValueError("实验快照时点早于验收窗口结束")
         db.execute("INSERT OR IGNORE INTO experiment_run (run_id, frozen_at, configuration) VALUES (?, ?, ?)",
                    (run_id, frozen_at, encoded))
         row = db.execute("SELECT * FROM experiment_run WHERE run_id=?", (run_id,)).fetchone()
@@ -395,11 +412,8 @@ def _market_inputs(data_dir, configuration, *, end=None):
     end = end or windows["acceptance"]["end"]
     days = list(sessions(start, min(end, LAST_NOTICE_DAY.isoformat())))
     market = {"days": days, "gaps": [], "opens": {}, "closes": {}, "actions": {}, "signals": {}}
-    covered = {item["series"] for item in snapshot["scope"]
-               if item["symbol"] == symbol and item["start"] <= start and item["end"] >= end}
-    for series in SERIES:
-        if series not in covered:
-            market["gaps"].append((start, f"SNAPSHOT_SCOPE_MISSING:{series}", PATHS))
+    for series in _missing_series(snapshot, symbol, start, end):
+        market["gaps"].append((start, f"SNAPSHOT_SCOPE_MISSING:{series}", PATHS))
     if end > LAST_NOTICE_DAY.isoformat():
         market["gaps"].append((LAST_NOTICE_DAY.isoformat(), "EXCHANGE_CALENDAR_GAP", PATHS))
     if not days:

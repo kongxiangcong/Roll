@@ -1,0 +1,596 @@
+<!doctype html>
+<!--
+  PROTOTYPE · Variant D · THROWAWAY · 不是生产代码
+  = B 的骨架（左列表右详情 + 顶部指标带）
+  + C 的白底与滑杆语言（所有柱状图换成「市场 ○ vs 我的票 ●」双标记滑杆）
+  + A 的个人账户框，且支持轻量录入/更新（内存状态，原型不落库）
+  + 整体收紧：卡片 padding / gap / 圆角全面压缩
+  用 ?variant=D 或 ?variant=B 打开本文件；index.html 保留 A/B/C 三个原始方向作对照。
+  数据：沪深300 与 江西铜业 为 2026-12-04 真实接口数据；标注「示意」的为原型补齐。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PROTOTYPE D · 白底终端 + 滑杆对比 + 账户录入</title>
+<style>
+:root {
+  --up:#d92d20; --down:#0e9f6e;
+  --bg:#fff; --sub:#f7f8fa; --line:#e5e7eb; --line2:#eef0f3;
+  --ink:#16181d; --ink2:#5b616b; --ink3:#9aa0aa;
+  --mkt:#9aa0aa; --mine:#16181d;
+  --r:8px;
+}
+*,*::before,*::after { box-sizing:border-box; }
+html,body { margin:0; }
+body { background:var(--bg); color:var(--ink); font:13px/1.5 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif; -webkit-font-smoothing:antialiased; }
+.up { color:var(--up); } .down { color:var(--down); }
+.num { font-family:"SF Mono",Consolas,Menlo,monospace; font-variant-numeric:tabular-nums; }
+
+/* ---------- 顶部导航 ---------- */
+.top { display:flex; align-items:center; gap:14px; padding:9px 16px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+.top h1 { font-size:15px; font-weight:700; letter-spacing:-.01em; margin:0; }
+.top .nav { display:flex; gap:2px; margin-left:4px; }
+.top .nav a { font-size:12.5px; color:var(--ink2); text-decoration:none; padding:4px 10px; border-radius:6px; }
+.top .nav a:hover { background:var(--line2); }
+.top .nav a.on { background:var(--ink); color:#fff; font-weight:600; }
+.top .sp { flex:1; }
+.top .meta { font-size:11.5px; color:var(--ink3); }
+.top .meta b { color:var(--ink2); font-weight:600; }
+
+/* ---------- 顶部指标带 ---------- */
+.strip { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); border-bottom:1px solid var(--line); }
+.strip > div { padding:8px 14px; border-right:1px solid var(--line2); min-width:0; }
+.strip > div:last-child { border-right:0; }
+.strip .k { font-size:11px; color:var(--ink3); }
+.strip .v { font-size:16px; font-weight:700; line-height:1.25; letter-spacing:-.01em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.strip .s { font-size:11px; color:var(--ink3); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+
+/* ---------- 今天冷还是热 ---------- */
+.thermo { padding:12px 18px 14px; border-bottom:1px solid var(--line); display:grid; grid-template-columns:96px minmax(0,1fr); gap:14px; align-items:start; }
+.thermo .title { font-size:12px; font-weight:700; letter-spacing:.1em; color:var(--ink2); padding-top:3px; }
+.thermo .rows { display:grid; grid-template-columns:minmax(0,1fr); gap:9px; }
+.th { display:flex; gap:12px; align-items:center; }
+.th .who { font-size:12.5px; color:var(--ink2); flex:0 0 52px; }
+.th .scale { position:relative; height:12px; border-radius:99px; flex:1 1 auto; max-width:560px;
+  background:linear-gradient(90deg,#0e9f6e 0%,#dfe3e8 50%,#d92d20 100%); }
+.th .mark { position:absolute; top:-5px; width:5px; height:22px; border-radius:3px; background:var(--mine); box-shadow:0 0 0 2px #fff; }
+.th .read { font-size:12.5px; font-weight:600; white-space:nowrap; flex:0 0 auto; }
+.th .read span { font-weight:400; color:var(--ink3); margin-right:6px; }
+.thermo .foot { font-size:11.5px; color:var(--ink3); }
+
+/* ---------- 长期 / 中期 / 短期简报 ---------- */
+.briefs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); border-bottom:1px solid var(--line); }
+.brief { padding:11px 16px 12px; border-right:1px solid var(--line2); min-width:0; display:flex; flex-direction:column; }
+.brief:last-child { border-right:0; }
+.brief-h { display:flex; align-items:baseline; gap:7px; margin-bottom:6px; }
+.brief-h .span { font-size:11px; font-weight:700; letter-spacing:.1em; padding:2px 6px; border-radius:4px; background:var(--ink); color:#fff; }
+.brief-h .topic { font-size:12px; color:var(--ink2); }
+.brief-h .date { margin-left:auto; font-size:11px; color:var(--ink3); white-space:nowrap; }
+.brief .say { font-size:12.5px; line-height:1.55; margin-bottom:8px; }
+.brief .say b { font-weight:700; }
+.brief .nums { display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 10px; font-size:12px; }
+.brief .nums .k { color:var(--ink3); white-space:nowrap; }
+.brief .nums .v { text-align:right; font-weight:600; font-variant-numeric:tabular-nums; }
+.brief .nums .v.na { color:var(--ink3); font-weight:400; }
+.brief .nums .v small { font-weight:400; color:var(--ink3); font-size:11px; margin-left:4px; }
+.brief-foot { margin-top:auto; padding-top:9px; display:flex; align-items:center; gap:8px; }
+.gapbtn { font:600 11px/1 inherit; padding:5px 8px; border-radius:5px; border:1px solid #f0d3a8; background:#fdf6ea; color:#8a5a08; cursor:pointer; }
+.gapbtn:hover { border-color:#8a5a08; }
+.brief-foot .more { margin-left:auto; font-size:11.5px; color:var(--ink2); cursor:pointer; background:none; border:0; padding:0; font-family:inherit; text-decoration:underline; text-underline-offset:2px; }
+.gaplist { display:none; margin:8px 0 0; padding:8px 10px; background:var(--sub); border-radius:6px; font-size:11.5px; line-height:1.6; color:var(--ink2); }
+.gaplist.open { display:block; }
+.gaplist b { color:var(--ink); }
+.gaplist .tag { display:inline-block; font-size:10.5px; padding:1px 5px; border-radius:3px; background:#fdeceb; color:#b42318; margin-right:5px; }
+.gaplist .tag.soft { background:#f1f3f5; color:var(--ink2); }
+
+/* ---------- 主体两栏 ---------- */
+.body { display:grid; grid-template-columns:296px minmax(0,1fr); align-items:start; }
+.side { border-right:1px solid var(--line); }
+.side > * { min-width:0; }
+
+.sechead { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 14px 6px; font-size:11px; color:var(--ink3); letter-spacing:.08em; }
+.sechead b { color:var(--ink2); font-weight:700; }
+
+.item { display:grid; grid-template-columns:minmax(0,1fr) 62px 56px; gap:8px; align-items:center;
+  padding:7px 14px; border-bottom:1px solid var(--line2); cursor:pointer; border-left:3px solid transparent; }
+.item:hover { background:var(--sub); }
+.item.on { background:var(--sub); border-left-color:var(--ink); }
+.item .nm { font-weight:600; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.item .sub { font-size:11px; color:var(--ink3); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.item .px { text-align:right; font-weight:600; font-size:13px; }
+.item .ch { text-align:right; font-weight:600; font-size:12px; }
+.dot { display:inline-block; width:6px; height:6px; border-radius:50%; margin-right:5px; vertical-align:1px; }
+.d1 { background:var(--up); } .d2 { background:#c98a12; } .d3 { background:#c3c8d0; }
+
+/* 账户框 */
+.acct { margin:10px 10px 0; border:1px solid var(--line); border-radius:var(--r); }
+.acct-h { display:flex; justify-content:space-between; align-items:center; padding:7px 10px; border-bottom:1px solid var(--line2); }
+.acct-h b { font-size:12px; }
+.acct-h button { font:600 11px/1 inherit; padding:5px 9px; border:1px solid var(--line); border-radius:5px; background:#fff; cursor:pointer; }
+.acct-h button:hover { border-color:var(--ink); }
+.kv { display:grid; grid-template-columns:auto minmax(0,1fr); gap:5px 10px; padding:8px 10px; font-size:12px; }
+.kv .k { color:var(--ink3); }
+.kv .v { text-align:right; font-weight:600; }
+.kv .v.na { color:var(--ink3); font-weight:400; }
+.kv .v.strong { font-weight:700; }
+.acct .calc { padding:0 10px 8px; font-size:11px; color:var(--ink3); line-height:1.5; }
+.acct .calc summary { cursor:pointer; color:var(--ink2); }
+.acct .calc p { margin:5px 0 0; }
+.form { display:none; padding:8px 10px 10px; border-top:1px solid var(--line2); background:var(--sub); }
+.form.open { display:block; }
+.form .f { display:grid; grid-template-columns:auto minmax(0,1fr); gap:6px 10px; align-items:center; margin-bottom:6px; font-size:12px; }
+.form .f label { color:var(--ink2); }
+.form .f input { width:100%; padding:5px 7px; border:1px solid var(--line); border-radius:5px; font:inherit; font-size:12px; background:#fff; }
+.form .f input:focus { outline:none; border-color:var(--ink); }
+.form .btns { display:flex; gap:6px; }
+.form button { font:600 11.5px/1 inherit; padding:6px 10px; border-radius:5px; border:1px solid var(--line); background:#fff; cursor:pointer; }
+.form button.pri { background:var(--ink); border-color:var(--ink); color:#fff; }
+.saved { font-size:11px; color:var(--down); padding:0 10px 8px; display:none; }
+
+.todo { margin:10px 10px 0; border:1px solid var(--line); border-radius:var(--r); padding:8px 10px; font-size:12px; }
+.todo b { display:block; margin-bottom:3px; }
+.todo span { color:var(--ink2); }
+.demo { font-size:11px; color:var(--ink3); }
+
+/* ---------- 右栏详情 ---------- */
+.detail { padding:14px 18px 30px; min-width:0; }
+.dhead { display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; padding-bottom:10px; border-bottom:1px solid var(--line2); }
+.dhead h2 { margin:0; font-size:19px; font-weight:700; letter-spacing:-.01em; }
+.dhead .code { font-size:12px; color:var(--ink3); }
+.dhead .tag { font-size:11px; font-weight:600; padding:2px 7px; border-radius:99px; background:var(--sub); color:var(--ink2); }
+.dhead .price { margin-left:auto; font-size:26px; font-weight:700; letter-spacing:-.02em; }
+.dhead .chg { font-size:15px; font-weight:700; }
+
+.verdict { margin:10px 0 12px; padding:9px 12px; background:var(--sub); border-left:3px solid #c98a12; border-radius:0 var(--r) var(--r) 0; font-size:13px; line-height:1.6; }
+.verdict b { font-weight:700; }
+.verdict .next { display:block; margin-top:5px; color:var(--ink2); font-size:12px; }
+
+.cards { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+.card { border:1px solid var(--line); border-radius:var(--r); padding:10px 12px; min-width:0; }
+.card h3 { margin:0 0 8px; font-size:11px; font-weight:700; letter-spacing:.08em; color:var(--ink3); display:flex; justify-content:space-between; align-items:center; }
+.card h3 em { font-style:normal; font-weight:400; letter-spacing:0; }
+.legend { display:inline-flex; gap:10px; font-size:11px; color:var(--ink2); font-weight:400; letter-spacing:0; }
+.legend i { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:4px; vertical-align:0; }
+.legend .lo { background:#fff; border:2px solid var(--mkt); }
+.legend .lm { background:var(--mine); }
+
+/* 滑杆组 */
+.sl { display:grid; grid-template-columns:52px minmax(0,1fr) 104px; gap:10px; align-items:center; margin-bottom:7px; }
+.sl:last-child { margin-bottom:0; }
+.sl .lab { font-size:11.5px; color:var(--ink2); white-space:nowrap; }
+.sl .track { position:relative; height:16px; }
+.sl .rail { position:absolute; left:0; right:0; top:7px; height:2px; background:var(--line); border-radius:2px; }
+.sl .zero { position:absolute; left:50%; top:2px; bottom:2px; width:1px; background:#c3c8d0; }
+.sl .mk { position:absolute; width:9px; height:9px; border-radius:50%; top:3.5px; margin-left:-4.5px; }
+.sl .mk.mkt { background:#fff; border:2px solid var(--mkt); }
+.sl .mk.mine { background:var(--mine); }
+.sl .mk.mine.up { background:var(--up); }
+.sl .mk.mine.down { background:var(--down); }
+.sl .val { font-size:11.5px; text-align:right; white-space:nowrap; }
+.sl .val .a { color:var(--ink3); }
+.sl .val .b { font-weight:700; }
+.sl .val .sep { color:#d5d9e0; margin:0 3px; }
+.card .note { font-size:11px; color:var(--ink3); margin-top:8px; }
+
+.two { display:grid; grid-template-columns:auto minmax(0,1fr); gap:5px 10px; font-size:12px; }
+.two .k { color:var(--ink3); }
+.two .v { text-align:right; font-weight:600; }
+.two .v.na { color:var(--ink3); font-weight:400; }
+.two .v.bad { color:var(--up); }
+.chips { display:flex; gap:5px; flex-wrap:wrap; margin-top:8px; }
+.chip { font-size:11px; padding:3px 7px; border-radius:5px; background:var(--sub); color:var(--ink2); }
+.chip.bad { background:#fdeceb; color:#b42318; }
+.chip.warn { background:#fdf3e0; color:#8a5a08; }
+.chip.ok { background:#e8f6f0; color:#0a6b4a; }
+
+.acts { display:flex; gap:6px; flex-wrap:wrap; margin-top:12px; }
+.acts button { font:600 12px/1 inherit; padding:7px 11px; border-radius:6px; border:1px solid var(--line); background:#fff; cursor:pointer; }
+.acts button:hover { border-color:var(--ink); }
+.acts button.pri { background:var(--ink); border-color:var(--ink); color:#fff; }
+
+@media (max-width:1040px) {
+  .strip { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .strip > div:nth-child(3n) { border-right:0; }
+  .briefs { grid-template-columns:minmax(0,1fr); }
+  .brief { border-right:0; border-bottom:1px solid var(--line2); }
+  .brief:last-child { border-bottom:0; }
+  .body { grid-template-columns:minmax(0,1fr); }
+  .side { border-right:0; border-bottom:1px solid var(--line); }
+  .cards { grid-template-columns:minmax(0,1fr); }
+}
+@media (max-width:600px) {
+  .strip { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .strip > div:nth-child(3n) { border-right:1px solid var(--line2); }
+  .strip > div:nth-child(2n) { border-right:0; }
+  .thermo { grid-template-columns:minmax(0,1fr); }
+  .th .scale { max-width:none; }
+  .detail { padding:12px 14px 24px; }
+  .dhead .price { margin-left:0; width:100%; font-size:23px; }
+  .sl { grid-template-columns:52px minmax(0,1fr) 96px; }
+}
+</style>
+</head>
+<body>
+
+<div class="top">
+  <h1>今日</h1>
+  <nav class="nav">
+    <a href="variant-d.html" class="on">今日</a>
+    <a href="market.html">市场</a>
+    <a href="research-decision.html">研究与决策</a>
+  </nav>
+  <span class="sp"></span>
+  <span class="meta">江西铜业 <span class="num">600362.SH</span> · 交易日 <b class="num">2026-12-04</b></span>
+</div>
+
+<div class="strip">
+  <div><div class="k">沪深 300</div><div class="v num down">4005.79</div><div class="s num down">-1.33% · 趋势下行</div></div>
+  <div><div class="k">20 日 / 60 日</div><div class="v num down">-1.20%</div><div class="s num down">-12.01%</div></div>
+  <div><div class="k">20 日波动率</div><div class="v num">18.9%</div><div class="s num">60 日回撤 14.8%</div></div>
+  <div><div class="k">我的票</div><div class="v num">4 <span style="font-size:12px;font-weight:400;color:var(--ink3)">只</span></div><div class="s">1 方案跟踪 · 2 观察 · 1 非跟踪</div></div>
+  <div><div class="k">本次可分配额度</div><div class="v num" id="top-alloc" style="color:var(--ink3)">未确认</div><div class="s" id="top-alloc-s">账户无基线</div></div>
+  <div><div class="k">持仓风险</div><div class="v num down" style="color:var(--down)">0</div><div class="s">无退出 · 无在途委托</div></div>
+</div>
+
+<section class="thermo">
+  <div class="title">今天冷还是热</div>
+  <div class="rows">
+    <div class="th">
+      <span class="who">市场</span>
+      <div class="scale"><span class="mark" style="left:30%"></span></div>
+      <span class="read down"><span class="num">-1.33%</span>偏弱</span>
+    </div>
+    <div class="th">
+      <span class="who">我的票</span>
+      <div class="scale"><span class="mark" style="left:14%"></span></div>
+      <span class="read down"><span class="num">-4.67%</span>更弱</span>
+    </div>
+    <div class="foot">市场偏弱、我的票更弱：4 只票平均 -1.69%，江西铜业 -4.67% 拖累最大，20 日已跑输大盘 8.95pp。情绪与宽基 ETF 资金流今日未取得。</div>
+  </div>
+</section>
+
+<section class="briefs">
+  <div class="brief">
+    <div class="brief-h">
+      <span class="span">长期</span><span class="topic">估值与股债</span><span class="date num">2026-12-04</span>
+    </div>
+    <div class="say">沪深 300 股债估值代理利差 <b>6.06%</b>，处于最近七年 <b>76.2%</b> 分位 —— 相对债市，股票的吸引力在七年里算偏高的一档。</div>
+    <div class="nums">
+      <span class="k">股债利差 ERP</span><span class="v num">6.06%<small>+0.06pp</small></span>
+      <span class="k">七年 / 全样本分位</span><span class="v num">76.2% / 77.3%</span>
+      <span class="k">盈利收益率 · 十年国债</span><span class="v num">7.62% · 1.56%</span>
+      <span class="k">外部不确定性</span><span class="v na">未取得</span>
+    </div>
+    <div class="brief-foot">
+      <button class="gapbtn" type="button" data-gap="long">缺 11 项 · 全部非阻断</button>
+      <button class="more" type="button">看全文</button>
+    </div>
+    <div class="gaplist" id="gap-long">
+      <b>长期简报还缺这些输入：</b><br>
+      <span class="tag soft">未接</span>替代口径估值 PE 等权 / 剔除金融<br>
+      <span class="tag soft">未接</span>账面估值 PB、净资产收益率 ROE<br>
+      <span class="tag soft">未接</span>盈利分量、价格分量<br>
+      <span class="tag soft">未接</span>外部不确定性 EPU / TPU / GPR<br>
+      <span class="tag soft">未接</span>规划措施原文 policy:plan<br>
+      <span style="color:var(--ink3)">注：PB、ROE、GPR 三条序列本地已有观测，但未进入本次结果，重新运行研究即可纳入。</span>
+    </div>
+  </div>
+
+  <div class="brief">
+    <div class="brief-h">
+      <span class="span">中期</span><span class="topic">信用与需求</span><span class="date num">2026-11-30</span>
+    </div>
+    <div class="say">社融同比 <b>7.2%</b> 微升，制造业 PMI 新订单 <b>49.4</b> 连续持平 —— 信用端在动、需求端没动，<b>传导时滞仍待验证</b>。</div>
+    <div class="nums">
+      <span class="k">社融存量同比</span><span class="v num">7.2%<small>10-31 上升</small></span>
+      <span class="k">PMI 新订单</span><span class="v num">49.4<small>11-30 持平</small></span>
+      <span class="k">CPI − PPI</span><span class="v num">-5.0pp<small>10-31</small></span>
+      <span class="k">M1 · CPI · PPI</span><span class="v num">4.4% · 0.7% · 5.7%</span>
+      <span class="k">中美利差 · 政策措施</span><span class="v na">未取得</span>
+    </div>
+    <div class="brief-foot">
+      <button class="gapbtn" type="button" data-gap="mid">缺 5 项 · 全部非阻断</button>
+      <button class="more" type="button">看全文</button>
+    </div>
+    <div class="gaplist" id="gap-mid">
+      <b>中期简报还缺这些输入：</b><br>
+      <span class="tag soft">未发布</span>CPI 下一期读数，预计 2026-12-09 09:30 公布<br>
+      <span class="tag soft">抓取失败</span>公开月报目录与对应原文需复核<br>
+      <span class="tag soft">未接</span>美国十年期国债收益率 macro:us10y<br>
+      <span class="tag soft">未接</span>美元兑人民币 macro:usd_cny<br>
+      <span class="tag soft">未接</span>政策措施原文 policy:notice（措施 / 对象 / 生效时点）
+    </div>
+  </div>
+
+  <div class="brief">
+    <div class="brief-h">
+      <span class="span">短期</span><span class="topic">广度与资金</span><span class="date num">2026-12-04</span>
+    </div>
+    <div class="say">大盘股抗跌、小盘股杀跌：沪深 300 <b>-1.33%</b>，中证 1000 <b>-3.89%</b>，风格差单日 <b>+2.56pp</b>；成交额较 20 日均值放大。</div>
+    <div class="nums">
+      <span class="k">沪深 300</span><span class="v num down">-1.33%<small>20日 -1.20%</small></span>
+      <span class="k">中证 1000</span><span class="v num down">-3.89%<small>20日 -6.69%</small></span>
+      <span class="k">风格差 300−1000</span><span class="v num">+2.56pp<small>20日 +5.50pp</small></span>
+      <span class="k">成交额 vs 20日均值</span><span class="v num">+15.1% / +26.0%</span>
+      <span class="k">参与广度</span><span class="v num">5 / 5 家<small>仅五家银行池</small></span>
+      <span class="k">ETF 申赎 · 融资 · 期指</span><span class="v na">未取得</span>
+    </div>
+    <div class="brief-foot">
+      <button class="gapbtn" type="button" data-gap="short">缺 3 项 · 全部非阻断</button>
+      <button class="more" type="button">看全文</button>
+    </div>
+    <div class="gaplist" id="gap-short">
+      <b>短期简报还缺这些输入：</b><br>
+      <span class="tag">抓取失败</span>宽基 ETF 申赎：交易所份额与同日单位净值当日均未返回<br>
+      <span class="tag">抓取失败</span>2026-12-03 上交所融资融券明细<br>
+      <span class="tag soft">未接</span>期指基差 market:futures_basis（交割前预期分红点数）<br>
+      <b style="color:#b42318">注意：</b>「参与广度」只覆盖沪市五家银行固定观察池（5/5 家），<b>不代表全市场涨跌家数</b>。全市场广度需要先声明更大的股票池。
+    </div>
+  </div>
+</section>
+
+<div class="body">
+  <aside class="side">
+    <div class="sechead"><b>我的票 · 按优先级</b><span>现价 / 涨跌</span></div>
+    <div class="item on">
+      <div><div class="nm"><span class="dot d2"></span>江西铜业</div><div class="sub">观察 · 有色金属 · 无预案</div></div>
+      <div class="px num">28.96</div><div class="ch num down">-4.67%</div>
+    </div>
+    <div class="item">
+      <div><div class="nm"><span class="dot d1"></span>中国船舶</div><div class="sub">方案跟踪 · 预案未触发</div></div>
+      <div class="px num">38.20</div><div class="ch num up">+1.42%</div>
+    </div>
+    <div class="item">
+      <div><div class="nm"><span class="dot d2"></span>紫金矿业</div><div class="sub">观察 · 随板块回落</div></div>
+      <div class="px num">17.06</div><div class="ch num down">-2.18%</div>
+    </div>
+    <div class="item">
+      <div><div class="nm"><span class="dot d3"></span>510300 ETF</div><div class="sub">非跟踪持仓 · 计入上限</div></div>
+      <div class="px num">4.02</div><div class="ch num down">-1.31%</div>
+    </div>
+    <div style="padding:8px 14px 2px;font-size:11px;color:var(--ink3);line-height:1.6">
+      <span class="dot d1"></span>方案跟踪　<span class="dot d2"></span>观察　<span class="dot d3"></span>非跟踪持仓<br>
+      中国船舶 / 紫金矿业 / 510300 为示意数据。
+    </div>
+
+    <div class="acct">
+      <div class="acct-h"><b>个人账户</b><button id="toggle" type="button">更新账户</button></div>
+      <div class="kv">
+        <span class="k">可用现金</span><span class="v num na" id="v-cash">未确认</span>
+        <span class="k">现金预留</span><span class="v num na" id="v-res">未确认</span>
+        <span class="k">持仓市值</span><span class="v num" id="v-hold">0.00</span>
+        <span class="k">总净值</span><span class="v num na" id="v-nav">未确认</span>
+        <span class="k">本次可分配额度</span><span class="v num strong na" id="v-alloc">待确认</span>
+        <span class="k">风险 / 在途委托</span><span class="v num">无 / 无</span>
+      </div>
+      <details class="calc">
+        <summary>可分配额度怎么算</summary>
+        <p>可用现金 − 现金预留 − 未计入券商冻结的已确认计划与委托占用。已报券商且已从券商可用余额扣除的冻结款不重复扣减。</p>
+      </details>
+      <div class="saved" id="saved">已更新（原型内存状态，不落库）</div>
+      <form class="form" id="form">
+        <div class="f"><label for="i-cash">可用现金</label><input id="i-cash" class="num" type="number" step="0.01" min="0" placeholder="券商可用余额"></div>
+        <div class="f"><label for="i-res">现金预留</label><input id="i-res" class="num" type="number" step="0.01" min="0" placeholder="生活费等必须留出的钱"></div>
+        <div class="f"><label for="i-hold">持仓市值</label><input id="i-hold" class="num" type="number" step="0.01" min="0" placeholder="按当日收盘估值"></div>
+        <div class="btns"><button type="submit" class="pri">保存</button><button type="button" id="cancel">取消</button></div>
+      </form>
+    </div>
+
+    <div class="todo">
+      <b>今日待办 · 1 项</b>
+      <span>江西铜业 · 待初始化账户。建立基线后才能生成明日计划与资金预留。</span>
+    </div>
+  </aside>
+
+  <main class="detail">
+    <div class="dhead">
+      <h2>江西铜业</h2>
+      <span class="code num">600362.SH</span>
+      <span class="tag">有色金属</span>
+      <span class="tag">观察</span>
+      <span class="price num">28.96</span>
+      <span class="chg num down">-4.67%</span>
+    </div>
+
+    <div class="verdict">
+      <b>今日结论：没有结论可言 —— 这只票目前不在任何计划的管理之下。</b>
+      60 日 -38.2%、20 日波动率 39.5%（沪深 300 为 18.9%），今天的 -4.67% 属于下行趋势中的常规波动。
+      问题不在今天这一跌，在于没有研究档案、没有已准入策略、没有预案，所以没有任何一条线能判断这次下跌是否越界。
+      <span class="next">跟进事项：先补研究，再谈动作 —— 可发起初研，或预览有无可关联的预案。</span>
+    </div>
+
+    <div class="cards">
+      <div class="card">
+        <h3>区间收益对比
+          <span class="legend"><span><i class="lo"></i>市场</span><span><i class="lm"></i>我的票</span></span>
+        </h3>
+        <div class="sliders" data-mode="signed" data-unit="%">
+          <div class="sl" data-lab="今日" data-mkt="-1.33" data-mine="-4.67"></div>
+          <div class="sl" data-lab="5 日" data-mkt="-1.41" data-mine="-2.69"></div>
+          <div class="sl" data-lab="20 日" data-mkt="-1.20" data-mine="-10.15"></div>
+          <div class="sl" data-lab="60 日" data-mkt="-12.01" data-mine="-38.23"></div>
+        </div>
+        <div class="note">量程 <span class="range"></span>，中点为 0。越靠左跌得越深。</div>
+      </div>
+
+      <div class="card">
+        <h3>相对强弱 · 20 日<span style="font-weight:400;letter-spacing:0">我的票 对比</span></h3>
+        <div class="sliders" data-mode="signed" data-unit="pp">
+          <div class="sl" data-lab="对大盘" data-mkt="" data-mine="-8.95"></div>
+          <div class="sl" data-lab="对行业" data-mkt="" data-mine="1.38"></div>
+        </div>
+        <h3 style="margin-top:12px">波动与风险
+          <span class="legend"><span><i class="lo"></i>市场</span><span><i class="lm"></i>我的票</span></span>
+        </h3>
+        <div class="sliders" data-mode="absolute" data-unit="%">
+          <div class="sl" data-lab="20日波动" data-mkt="18.90" data-mine="39.52"></div>
+          <div class="sl" data-lab="60日回撤" data-mkt="14.79" data-mine="44.24"></div>
+        </div>
+        <div class="note">量程 <span class="range"></span>，绝对值轨道，越靠右风险越高。</div>
+      </div>
+
+      <div class="card">
+        <h3>策略与预案</h3>
+        <div class="two">
+          <span class="k">适用预案</span><span class="v bad">无</span>
+          <span class="k">入场条件</span><span class="v na">—</span>
+          <span class="k">止损 / 止盈</span><span class="v na">—</span>
+          <span class="k">止损距今日常波动</span><span class="v na">—</span>
+          <span class="k">已登记策略</span><span class="v num">1 个 · 0 个已准入</span>
+          <span class="k">历史 / 前向履历</span><span class="v na">无准入，无履历</span>
+        </div>
+        <div class="chips">
+          <span class="chip bad">无预案</span>
+          <span class="chip bad">无研究档案</span>
+          <span class="chip warn">基本面门禁未知</span>
+          <span class="chip warn">投资逻辑未知</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>今天为什么动</h3>
+        <div class="two">
+          <span class="k">行业当日</span><span class="v na">未取得</span>
+          <span class="k">个股 vs 行业</span><span class="v na">未取得</span>
+          <span class="k">放量</span><span class="v na">未取得</span>
+          <span class="k">公告</span><span class="v na">未取得</span>
+          <span class="k">异常波动</span><span class="v na">未取得</span>
+        </div>
+        <div class="note">这一栏需要行业当日行情、当日成交量对比、公告与异常波动阈值。当前工作台尚未接入这些输入，所以全部留空 —— 留空比填假数字有用，缺口就是待补的清单。</div>
+      </div>
+    </div>
+
+    <div class="acts">
+      <button class="pri" type="button">发起初研</button>
+      <button type="button">预览可关联的预案</button>
+      <button type="button">加入方案跟踪</button>
+      <button type="button">记录成交</button>
+      <button type="button">标记已看</button>
+    </div>
+  </main>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const fmt = n => n.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/* ---------- 滑杆：量程按组内数据自适应 ---------- */
+function niceMax(m) {
+  if (!(m > 0)) return 1;
+  const e = Math.pow(10, Math.floor(Math.log10(m)));
+  const f = m / e;
+  const n = f <= 1 ? 1 : f <= 1.5 ? 1.5 : f <= 2 ? 2 : f <= 3 ? 3 : f <= 4 ? 4 : f <= 5 ? 5 : f <= 8 ? 8 : 10;
+  return n * e;
+}
+const tone = (v, mode) => (mode === "absolute" ? "" : v > 0 ? "up" : v < 0 ? "down" : "");
+const sign = (v, unit) => (unit === "pp" || unit === "%") && v > 0 ? "+" + v : String(v);
+
+document.querySelectorAll(".sliders").forEach(group => {
+  const mode = group.dataset.mode;
+  const unit = group.dataset.unit || "";
+  const rows = [...group.querySelectorAll(".sl")].map(el => ({
+    el, lab: el.dataset.lab,
+    mkt: el.dataset.mkt === "" ? null : parseFloat(el.dataset.mkt),
+    mine: el.dataset.mine === "" ? null : parseFloat(el.dataset.mine),
+  }));
+  const peak = Math.max(...rows.flatMap(r => [r.mkt, r.mine].filter(v => v !== null).map(Math.abs)), 0);
+  const max = niceMax(peak);
+  const pos = v => (mode === "signed" ? 50 + (v / max) * 50 : (v / max) * 100);
+
+  rows.forEach(r => {
+    const track = document.createElement("div");
+    track.className = "track";
+    track.innerHTML = '<span class="rail"></span>' + (mode === "signed" ? '<span class="zero"></span>' : "") +
+      (r.mkt !== null ? `<span class="mk mkt" style="left:${pos(r.mkt).toFixed(2)}%"></span>` : "") +
+      (r.mine !== null ? `<span class="mk mine ${tone(r.mine, mode)}" style="left:${pos(r.mine).toFixed(2)}%"></span>` : "");
+    const val = document.createElement("span");
+    val.className = "val num";
+    val.innerHTML = (r.mkt !== null ? `<span class="a">${sign(r.mkt, unit)}</span><span class="sep">/</span>` : "") +
+      `<span class="b ${tone(r.mine, mode)}">${sign(r.mine, unit)}</span>`;
+    r.el.innerHTML = "";
+    r.el.append(Object.assign(document.createElement("span"), { className: "lab", textContent: r.lab }), track, val);
+  });
+
+  const label = group.parentElement.querySelector(".range");
+  if (label) label.textContent = mode === "signed" ? `±${max}${unit}` : `0–${max}${unit}`;
+});
+
+/* ---------- 简报缺口清单展开 ---------- */
+document.querySelectorAll(".gapbtn").forEach(btn => {
+  btn.onclick = () => $("gap-" + btn.dataset.gap).classList.toggle("open");
+});
+
+/* ---------- 账户轻量录入 ---------- */$("toggle").onclick = () => {
+  const open = $("form").classList.toggle("open");
+  $("toggle").textContent = open ? "收起" : "更新账户";
+  if (open) $("i-cash").focus();
+};
+$("cancel").onclick = () => {
+  $("form").classList.remove("open");
+  $("toggle").textContent = "更新账户";
+};
+$("form").onsubmit = e => {
+  e.preventDefault();
+  const cash = parseFloat($("i-cash").value);
+  const res = parseFloat($("i-res").value);
+  const hold = parseFloat($("i-hold").value);
+  if (!isFinite(cash) || cash < 0) { $("i-cash").focus(); return; }
+  const reserve = isFinite(res) && res >= 0 ? res : 0;
+  const holding = isFinite(hold) && hold >= 0 ? hold : 0;
+  const alloc = cash - reserve;
+
+  $("v-cash").textContent = fmt(cash);
+  $("v-cash").classList.remove("na");
+  $("v-res").textContent = fmt(reserve);
+  $("v-res").classList.remove("na");
+  $("v-hold").textContent = fmt(holding);
+  $("v-nav").textContent = fmt(cash + holding);
+  $("v-nav").classList.remove("na");
+  $("v-alloc").textContent = fmt(alloc);
+  $("v-alloc").classList.remove("na");
+  $("v-alloc").style.color = alloc < 0 ? "var(--up)" : "";
+
+  $("top-alloc").textContent = fmt(alloc);
+  $("top-alloc").style.color = alloc < 0 ? "var(--up)" : "";
+  $("top-alloc-s").textContent = alloc < 0 ? "预留已超可用现金" : "现金 " + fmt(cash) + " − 预留 " + fmt(reserve);
+
+  $("saved").style.display = "block";
+  $("form").classList.remove("open");
+  $("toggle").textContent = "更新账户";
+};
+document.querySelectorAll(".item").forEach(el => {
+  el.onclick = () => {
+    document.querySelectorAll(".item").forEach(x => x.classList.remove("on"));
+    el.classList.add("on");
+  };
+});
+
+if (new URLSearchParams(location.search).get("selftest")) {
+  const out = [];
+  out.push("form.open(before)=" + $("form").classList.contains("open"));
+  $("toggle").click();
+  out.push("form.open(after toggle)=" + $("form").classList.contains("open"));
+  out.push("btn=" + $("toggle").textContent);
+  $("i-cash").value = "86000";
+  $("i-res").value = "20000";
+  $("i-hold").value = "0";
+  $("form").requestSubmit();
+  out.push("form.open(after submit)=" + $("form").classList.contains("open"));
+  out.push("cash=" + $("v-cash").textContent);
+  out.push("reserve=" + $("v-res").textContent);
+  out.push("nav=" + $("v-nav").textContent);
+  out.push("alloc=" + $("v-alloc").textContent);
+  out.push("topAlloc=" + $("top-alloc").textContent);
+  out.push("saved=" + $("saved").style.display);
+  $("toggle").click();
+  $("i-cash").value = "5000";
+  $("i-res").value = "20000";
+  $("form").requestSubmit();
+  out.push("negAlloc=" + $("v-alloc").textContent + " color=" + $("v-alloc").style.color);
+  out.push("negTop=" + $("top-alloc-s").textContent);
+  document.title = "SELFTEST " + out.join(" | ");
+}
+</script>
+</body>
+</html>

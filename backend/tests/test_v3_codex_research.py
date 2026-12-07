@@ -1,4 +1,6 @@
 import json
+import os
+import sys
 
 import pytest
 
@@ -19,18 +21,66 @@ def test_missing_codex_records_replayable_configuration_error(tmp_path, snapshot
     assert task_cli(tmp_path, "attempt", receipt["attempt_id"]) == receipt
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows Job Object lifecycle")
+def test_windows_cancellation_kills_descendant(tmp_path):
+    import ctypes
+    import time
+    from ctypes import wintypes
+    from roll.v3.windows_research_process import run_windows
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    pid_file = tmp_path / "child.pid"
+    child = "import time; time.sleep(60)"
+    parent = ("import subprocess, sys; from pathlib import Path; "
+              "p = subprocess.Popen([sys.executable, '-c', sys.argv[1]]); "
+              "Path('child.pid').write_text(str(p.pid)); p.wait()")
+    deadline = time.monotonic() + 10
+    handle = None
+
+    def cancel():
+        nonlocal handle
+        assert time.monotonic() < deadline
+        if pid_file.exists() and (pid := pid_file.read_text()):
+            handle = kernel.OpenProcess(0x100000, False, int(pid))  # SYNCHRONIZE
+            assert handle
+            raise InterruptedError
+
+    try:
+        with pytest.raises(InterruptedError):
+            run_windows([sys.executable, "-c", parent, child], cwd=tmp_path,
+                        env=os.environ.copy(), check_state=cancel, input=b"")
+        assert kernel.WaitForSingleObject(handle, 5000) == 0
+    finally:
+        if handle:
+            kernel.CloseHandle(handle)
+
+
 def install_cli(tmp_path, monkeypatch, body):
-    executable = tmp_path / "bin" / "codex"
+    executable = tmp_path / "bin" / ("codex.exe" if os.name == "nt" else "codex")
+    first_install = not executable.exists()
     executable.parent.mkdir(exist_ok=True)
     executable.write_text("""#!/usr/bin/python3
 import json, sys
 from pathlib import Path
 if "--version" in sys.argv:
-    print("codex-cli 0.172.0")
+    print("codex-cli 0.173.0-alpha.4.1" if sys.platform == "win32" else "codex-cli 0.172.0")
 elif "debug" in sys.argv:
-    print(json.dumps({"models": [{"slug":"gpt-6.2-sol"}]}))
+    print(json.dumps({"models": [{"slug":"gpt-6.2-astra"}]}))
 else:
-""" + "\n".join("    " + line for line in body.splitlines()) + "\n")
+""" + "\n".join("    " + line for line in body.splitlines()) + "\n", encoding="utf-8")
+    if os.name == "nt" and first_install:
+        # Windows does not execute shebang scripts directly.
+        from roll.v3 import windows_research_process
+        native = windows_research_process.run_windows
+
+        def run_fixture(argv, **kwargs):
+            return native([sys.executable, "-X", "utf8", *argv], **kwargs)
+
+        monkeypatch.setattr(windows_research_process, "run_windows", run_fixture)
     executable.chmod(0o700)
     monkeypatch.setenv("PATH", str(executable.parent))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "empty-home"))
@@ -48,9 +98,9 @@ print("synthetic-probe-key", file=sys.stderr)
     assert receipt["status"] == "blocked", receipt
     assert receipt["gaps"] == [{"reason": "缺少同期对照", "required_evidence": "上期现金流", "blocking": True}]
     assert receipt["exit_code"] == 0
-    assert receipt["cli_version"] == "codex-cli 0.172.0"
+    assert receipt["cli_version"] == ("codex-cli 0.173.0-alpha.4.1" if os.name == "nt" else "codex-cli 0.172.0")
     assert receipt["draft_version"] is None
-    log = (tmp_path / receipt["log_ref"]).read_text()
+    log = (tmp_path / receipt["log_ref"]).read_text(encoding="utf-8")
     assert "synthetic-probe-key" not in log and "synthetic-probe-key" not in str(receipt)
 
 
@@ -134,7 +184,7 @@ def test_unsuccessful_attempt_has_classified_log_and_no_draft(tmp_path, snapshot
     assert receipt["status"] == "failed" and receipt["draft_version"] is None
     assert (receipt["failure_kind"], receipt["exit_code"]) == (kind, exit_code)
     assert task_cli(tmp_path, "attempt", receipt["attempt_id"]) == receipt
-    log = (tmp_path / receipt["log_ref"]).read_text()
+    log = (tmp_path / receipt["log_ref"]).read_text(encoding="utf-8")
     assert kind in log and "synthetic-probe-key" not in log
 
 
@@ -144,7 +194,7 @@ Path(sys.argv[sys.argv.index("--output-last-message")+1]).write_text(json.dumps(
 """)
     receipt = start(tmp_path, snapshot, "--executor", "codex", "--basis", "stock-close", "--question", "核对收盘价")
     assert receipt["status"] == "draft_ready", receipt
-    public = json.loads((tmp_path / receipt["input_ref"]).read_text())
+    public = json.loads((tmp_path / receipt["input_ref"]).read_text(encoding="utf-8"))
     row, = public["market_observations"]
     assert row["trade_date"] == "2025-07-21" and row["payload"]["close"] == "21.5"
     assert f"seq={row['seq']}" in public["evidence"][0]["locator"]

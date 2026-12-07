@@ -3,7 +3,7 @@ from roll.v3.public_research import research_service
 
 
 def _run(args, path):
-    service = research_service(path, **args.research_options)
+    service = research_service(path, executor_name=args.executor, **args.research_options)
     return service.run(target_type=args.target_type, target_id=args.target_id, scenario_id=args.scenario,
                        as_of=args.as_of, purpose=args.purpose, question=args.question, refresh_range=args.refresh_range)
 
@@ -20,6 +20,7 @@ def register_scenarios(commands):
     run.add_argument("target_type", choices=["market", "stock", "industry"])
     run.add_argument("target_id")
     run.add_argument("--scenario")
+    run.add_argument("--executor", help="本次使用 deepseek、codex、已配置的 ACP 名称或显式 offline 验证")
     run.add_argument("--as-of")
     run.add_argument("--purpose", default="LIVE_RUN")
     run.add_argument("--question")

@@ -14,7 +14,7 @@ from roll.market.calendar import LAST_NOTICE_DAY, is_session
 from roll.v3.industry_sources import (
     INDUSTRIAL_METALS, MEMBERSHIP_FIELDS, METALS_ETF, STOCK, fetch_shenwan, shenwan_observations,
 )
-from roll.v3.market import SHANGHAI, append_observations, freeze_snapshot, get_snapshot, read_snapshot, utc_timestamp
+from roll.v3.market import SHANGHAI, append_observations, field_coverage, freeze_snapshot, get_snapshot, read_snapshot, utc_timestamp
 
 
 WINDOWS = (5, 10, 20, 60, 120)
@@ -22,7 +22,7 @@ DEFAULT_START = '2020-01-02'
 DEFAULT_BENCHMARK = '000300.SH'
 _BAR_FIELDS = (
     'open', 'high', 'low', 'close', 'volume', 'amount', 'turnover_rate', 'prior_close',
-    'pre_close', 'pre_close_basis', 'trading_status',
+    'pre_close', 'pre_close_basis', 'trading_status', 'turnover_rate_evidence',
 )
 _ADJUSTMENT_FIELDS = (
     'multiplier', 'offset', 'dividend_per_share', 'bonus_per_share', 'rights_per_share', 'rights_price',
@@ -86,12 +86,12 @@ def _continuous_dates(sessions, rows):
     return intervals
 
 
-def _coverage(start, end, sessions, unknown, rows, snapshot_coverage):
+def _coverage(start, end, sessions, unknown, rows, snapshot_coverage, *, symbol=None, windows=WINDOWS):
     intervals = _continuous_dates(sessions, rows)
     states = {day: status for scope in snapshot_coverage for day, status in scope['quality_by_date'].items()}
     actual = sorted(rows)
     evaluable = {}
-    for window in WINDOWS:
+    for window in windows:
         ready = [interval[window:] for interval in intervals if len(interval) > window]
         evaluable[str(window)] = {
             'first_date': ready[0][0] if ready else None,
@@ -99,7 +99,13 @@ def _coverage(start, end, sessions, unknown, rows, snapshot_coverage):
             'count': sum(map(len, ready)),
             'intervals': [{'start': interval[0], 'end': interval[-1]} for interval in ready],
         }
+    trailing = len(intervals[-1]) if intervals and sessions and intervals[-1][-1] == sessions[-1] else 0
     return {
+        'periods': sum(map(len, intervals)),
+        'fields': field_coverage([{'payload': row['payload'], 'trade_date': day} for day, row in rows.items()],
+                                 'daily_bar', symbol or ''),
+        'depth': {str(window): {'periods': min(trailing, window + 1), 'threshold': window + 1,
+                                'sufficient': trailing >= window + 1} for window in windows},
         'requested_start': start, 'requested_end': end,
         'first_date': actual[0] if actual else None, 'last_date': actual[-1] if actual else None,
         'expected_count': len(sessions), 'effective_count': sum(map(len, intervals)),
@@ -243,14 +249,15 @@ def _scope(symbols, benchmark, start, day):
     ] + [dict(series="daily_bar", symbol=benchmark, start=start, end=day)]
 
 
-def industry_at(data_dir, snapshot_id, symbol, day, cutoff, db):
+def industry_at(data_dir, snapshot_id, symbol, day, cutoff, db, *, legacy=False):
     rows = read_snapshot(data_dir, snapshot_id, symbol=symbol, series="industry_membership", end=day,
                          cutoff=cutoff, db=db)["observations"]
     covering = []
     for row in rows:
         membership = row["payload"]
         start, end = membership.get("effective_start"), membership.get("effective_end")
-        if membership.get("level") != 1 and start and end and start <= day <= end and membership.get("index_symbol"):
+        matches_level = membership.get("level") != 1 if legacy else membership.get("level") == 1
+        if matches_level and start and end and start <= day <= end and membership.get("index_symbol"):
             covering.append(membership["index_symbol"])
     indices = set(covering)
     return next(iter(indices)) if len(indices) == 1 else None
@@ -264,7 +271,8 @@ def freeze_symbol_market(data_dir, symbols, start, day, cutoff, db, *, market_mo
                                                     if doc and doc.get("invalidation_triggers")})
     )
     initial = freeze_snapshot(data_dir, as_of=market_as_of, use_mode=market_mode, scope=scope, db=db)
-    industries = {industry_at(data_dir, initial["snapshot_id"], symbol, day, cutoff, db) for symbol in symbols}
+    industries = {industry_at(data_dir, initial["snapshot_id"], symbol, day, cutoff, db, legacy=legacy)
+                  for symbol in symbols for legacy in (False, True)}
     if industries - {None}:
         scope.extend(dict(series="daily_bar", symbol=code, start=start, end=day)
                      for code in sorted(industries - {None}))
@@ -300,8 +308,8 @@ def export_market_research(data_dir, symbol, *, snapshot_id, start=DEFAULT_START
         data_dir, snapshot_id, series='industry_membership', symbol=symbol, end=end, cutoff=cutoff,
     )
     memberships = sorted(
-        (row for row in membership_replay['observations'] if row['payload'].get('level') != 1 and row['payload']['effective_end'] >= start),
-        key=lambda row: (row['payload']['effective_start'], row['seq']), reverse=True,
+        (row for row in membership_replay['observations'] if row['payload']['effective_end'] >= start),
+        key=lambda row: (row['payload'].get('level') != 1, row['payload']['effective_start'], row['seq']), reverse=True,
     )
     indices = tuple(dict.fromkeys(row['payload']['index_symbol'] for row in memberships))
     proxy = METALS_ETF['symbol'] if symbol == STOCK else None
@@ -320,7 +328,7 @@ def export_market_research(data_dir, symbol, *, snapshot_id, start=DEFAULT_START
         quotes[code] = rows
         adjustments[code] = {row['trade_date']: row for row in factors}
         securities[code] = {
-            'coverage': _coverage(start, end, sessions, unknown, rows, replay['coverage']),
+            'coverage': _coverage(start, end, sessions, unknown, rows, replay['coverage'], symbol=code),
             'windows': _windows(sessions, rows, adjustments[code]),
             'observations': [_public_observation(row, _BAR_FIELDS, ('price', 'volume', 'amount', 'turnover_rate'))
                              for row in replay['observations']],
@@ -385,7 +393,20 @@ def _sync_industry(args, data_dir):
         with httpx.Client(mounts=shenwan_mounts(ca_file=args.ca_file), headers={"User-Agent": BROWSER},
                           timeout=20, follow_redirects=False) as client:
             result = collect_industry(request, client=client, clock=instant, data_dir=data_dir, commit=persist)
+        # Count each industry once across publisher and supplement receipts.
+        holes = {}
+        for receipt in result["source_receipts"]:
+            code = receipt.get("symbol", "")
+            if receipt["series"] != "daily_bar" or not code.endswith(".SI"):
+                continue
+            if receipt["source"] == "shenwan":
+                holes[code] = set(receipt["remaining_periods"])
+            elif code in holes:
+                holes[code].difference_update(receipt.get("committed_periods", ()))
         return dict(requested_window=request["industry_window"], appended=appended,
+                    close_coverage=dict(expected_industries=31, checked_industries=len(holes),
+                                        complete_industries=sum(not days for days in holes.values()),
+                                        missing_periods={code: sorted(days) for code, days in holes.items() if days}),
                     source_receipts=result["source_receipts"])
     try:
         trend, membership = fetch_shenwan(args.ca_file)

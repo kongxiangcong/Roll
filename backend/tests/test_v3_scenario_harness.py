@@ -15,7 +15,7 @@ def test_missing_selected_codex_keeps_input_and_configuration_diagnostic(tmp_pat
                               provider=lambda _: {"observations": [index_observation()]})
     failed = run_short(service)
     assert failed["status"] == "failed" and failed["failure_kind"] == "configuration"
-    assert failed["executor_model_id"] == "gpt-6.2-sol"
+    assert failed["executor_model_id"] == "gpt-6.2-astra"
     assert (tmp_path / failed["input_ref"]).is_file() and (tmp_path / failed["log_ref"]).is_file()
     assert service.attempt(failed["attempt_id"]) == failed
 
@@ -274,3 +274,14 @@ def test_acp_scenario_rejects_combined_model_credentials(tmp_path, monkeypatch):
     result = run_short(ResearchService(tmp_path, provider=lambda _: {"observations": [index_observation()]}))
     assert result["status"] == "failed" and result["failure_kind"] == "configuration"
     assert "凭证" in result["error"]
+
+
+def test_live_scenario_requires_real_executor_before_acquisition(tmp_path, monkeypatch):
+    from roll.v3.public_research import research_service
+
+    monkeypatch.setenv("ROLL_ENV", "production")
+    service = research_service(tmp_path, research_provider=lambda _: pytest.fail("unexpected acquisition"))
+    with pytest.raises(ValueError, match="实时研究需要真实执行器"):
+        run_short(service)
+    service.provider = lambda _: {}
+    assert all(layer["status"] == "executor_required" for layer in service.sync()["layers"].values())

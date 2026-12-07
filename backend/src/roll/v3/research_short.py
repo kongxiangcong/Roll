@@ -144,11 +144,19 @@ def calculate_short(observations, calendar_extension=()):
     returns, amount = {}, {}
     for code in INDICES:
         returns[code], amount[code] = _index_metrics(series["index:" + code], days)
+    depth = {}
+    for code in INDICES:
+        history = series["index:" + code]
+        for window in WINDOWS:
+            dates = days[-window-1:]
+            usable = sum(bool(history.get(day, {}).get("value", {}).get("close")) for day in dates)
+            depth[f"{code}_return_{window}d"] = dict(periods=usable, threshold=window+1,
+                                                    sufficient=returns[code][str(window)] is not None)
     spread = {}
     for window in map(str, WINDOWS):
         large, small = (returns[code][window] for code in INDICES)
         spread[window] = large - small if None not in (large, small) else None
-    return {"period_date": end, "index_returns": returns, "amount_change_20d": amount,
+    return {"period_date": end, "depth": depth, "index_returns": returns, "amount_change_20d": amount,
             "etf_flow": _etf_flow(series["market:etf_flow"], days),
             "financing": _financing(series["market:margin_buy"], end),
             "annualized_basis_ex_dividend": _basis(series["market:futures_basis"].get(end)),

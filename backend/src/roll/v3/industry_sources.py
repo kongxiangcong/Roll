@@ -34,7 +34,7 @@ METALS_ETF = {
     'source_ref': 'https://www.sse.com.cn/assortment/fund/list/etfinfo/basic/index.shtml?FUNDID=512400',
 }
 MEMBERSHIP_FIELDS = (
-    'index_symbol', 'index_name', 'classification', 'classification_ref',
+    'index_symbol', 'index_name', 'level', 'classification', 'classification_ref',
     'effective_start', 'effective_end', 'member_name', 'membership_basis',
 )
 
