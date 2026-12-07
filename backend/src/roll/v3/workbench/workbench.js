@@ -2,7 +2,7 @@ import { bookLabel, planRequest } from "./book.js";
 import { actualOutcomeForm, forwardPanel, openingEvidenceForm } from "./forward-review.js";
 import { subjectivePlanPanel } from "./subjective-plan.js";
 import { trackingControls } from "./strategy-tracking.js";
-import { todayStocks, temperature } from "./today.js";
+import { marketStrip, todayStocks, temperature } from "./today.js";
 import { cashBreakdown, cashEventForm } from "./account-budget.js";
 import { reasonLabel, revisionCard } from "./plan-revision.js";
 import { el, marketMasterDetail, marketTable } from "./market-view.js";
@@ -34,7 +34,7 @@ const state = {
   selectedDevTaskId: null,
   selectedRunId: null,
   market: {
-    theme: "etf",
+    theme: "industry",
     tradeDate: null,
     themes: {
       etf: {},
@@ -64,10 +64,10 @@ const LABELS = {
 
 const fmtNum = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
 const label = v => LABELS[v] ?? (v ?? "—");
-const money = v => v == null ? "—" : `¥${fmtNum.format(Number(v))}`;
+const money = v => v == null ? "未取得" : `¥${fmtNum.format(Number(v))}`;
 const price = v => v == null ? "—" : Number(v).toFixed(2);
 const pct = (v, signed = false) => {
-  if (v == null) return "—";
+  if (v == null) return "未取得";
   const n = Number(v) * 100;
   return `${signed && n > 0 ? "+" : ""}${n.toFixed(2)}%`;
 };
@@ -108,9 +108,9 @@ async function api(path, { method = "GET", params, body } = {}) {
 }
 
 const MARKET_THEMES = {
-  etf: { label: "宽基 ETF", render: renderMarketEtf },
   industry: { label: "行业", render: renderIndustryView },
-  watchlist: { label: "观察池", render: renderMarketWatchlist },
+  etf: { label: "宽基 ETF", render: renderMarketEtf },
+  watchlist: { label: "个股信息", render: renderMarketWatchlist },
 };
 
 function marketHash(theme, symbol = state.market.themes[theme].selectedSymbol) {
@@ -148,8 +148,10 @@ function parseHash() {
 }
 
 function updateNav() {
-  for (const a of document.querySelectorAll(".seg-nav a")) {
-    if (a.dataset.view === state.view) a.setAttribute("aria-current", "page");
+  const page = state.view === "decision" ? "lab" : state.view;
+  document.querySelector("#page-title").textContent = {overview:"今日", market:"市场", lab:"研究与决策"}[page];
+  for (const a of document.querySelectorAll("header .seg-nav a")) {
+    if (a.dataset.view === page) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
     if (a.dataset.view === "market") a.href = marketHash(state.market.theme);
     if (["lab", "decision"].includes(a.dataset.view)) a.href = `#${a.dataset.view}/${encodeURIComponent(state.symbol)}`;
@@ -365,8 +367,8 @@ async function renderOverview() {
       if (state.bookId === bookId && state.view === "overview") await render();
     }, showToast), cashBreakdown(acct));
   accountCard.append(update);
-  const sidebar = el("aside", { class: "stack" }, accountCard, stocks.firstElementChild);
-  app.replaceChildren(temperature(ov), brief, el("div", { class: "today-stocks" }, sidebar, stocks.lastElementChild),
+  const sidebar = el("aside", { class: "stack" }, stocks.firstElementChild, accountCard);
+  app.replaceChildren(marketStrip(ov), temperature(ov), brief, el("div", { class: "today-stocks" }, sidebar, stocks.lastElementChild),
     el("div", { class: "grid-2" }, risks, todoBar));
   if (origin) {
     await brief.ready;
@@ -433,7 +435,7 @@ async function renderMarket() {
   }
   if (!isCurrent()) return;
   const scroll = displayedMarketTheme === theme ? window.scrollY : (themeState.scrollY || 0);
-  app.replaceChildren(controls, content, currentMarketBrief());
+  app.replaceChildren(controls, content);
   displayedMarketTheme = theme;
   window.scrollTo(0, scroll);
 }
@@ -599,18 +601,12 @@ async function renderMarketWatchlist({ tradeDate, bookId, themeState, refresh })
       selected ? watchActions(selected) : null);
   }
 
-  const metadata = el("div", { class: "card-sub market-metadata" },
-    el("span", {}, `自选读取 ${dateTimeFormat.format(new Date(pool.watchlist_as_of))}`),
-    el("span", {}, pool.account_as_of
-      ? `账户截至 ${dateTimeFormat.format(new Date(pool.account_as_of))}` : "所选账本未建账"),
-  );
   paintMasterDetail();
   return marketMasterDetail(
     el("section", { class: "card stack" },
       el("div", { class: "card-head market-list-controls" },
         el("h2", { class: "card-title" }, "自选与持仓"), range, addForm,
       ),
-      metadata,
       master,
     ),
     detail,
@@ -618,6 +614,17 @@ async function renderMarketWatchlist({ tradeDate, bookId, themeState, refresh })
 }
 
 /* ---------- Symbol Switcher Bar ---------- */
+function stages(active, notes = {}) {
+  const symbol = encodeURIComponent(state.symbol);
+  const steps = [
+    ["research","研究","#lab/" + symbol], ["strategy","策略","#lab/" + symbol + "/experiment"],
+    ["decision","决策与执行","#decision/" + symbol], ["review","复盘","#decision/" + symbol + "/forward"],
+  ];
+  return el("nav", {class:"stages", "aria-label":"研究与决策阶段"}, steps.map(([key,title,href], i) =>
+    el("a", {href, "aria-current":key === active ? "step" : null}, el("small", {}, "0" + (i+1)),
+      el("strong", {}, title), notes[key] ? el("span", {}, notes[key]) : null)));
+}
+
 function symbolBar(watchlist, targetView) {
   const items = [...(watchlist || [])];
   if (!items.some(item => item.symbol === state.symbol)) items.unshift({ symbol: state.symbol, name: state.symbol });
@@ -748,11 +755,15 @@ async function renderDecision() {
   const simulated = isSimulatedBook(bookId);
   const reviewMode = simulated ? "rehearsal" : "live";
   const [, , source, id] = hash.slice(1).split("/");
-  if (source === "review") return renderRegisteredPlan(decodeURIComponent(id || ""), state.symbol, bookId);
+  if (source === "review") {
+    await renderRegisteredPlan(decodeURIComponent(id || ""), state.symbol, bookId);
+    if (hash === location.hash && state.bookId === bookId) app.prepend(stages("review"));
+    return;
+  }
   if (source === "budget") {
     const account = await api("/api/account", { params: { book_id: bookId } });
     if (location.hash !== hash || state.bookId !== bookId) return;
-    app.replaceChildren(decisionFlow({ api, book: bookId, simulated, symbol: state.symbol, watchlist: [],
+    app.replaceChildren(stages("decision"), decisionFlow({ api, book: bookId, simulated, symbol: state.symbol, watchlist: [],
       notify: showToast, budgetAccount: account }));
     return;
   }
@@ -863,16 +874,20 @@ async function renderDecision() {
     ) : el("a", { class: "btn btn-sm", href: "#lab/" + encodeURIComponent(state.symbol) }, "打开个股研究"),
   );
 
-  app.replaceChildren(
-    el("div", { class: "view-bar" }, symbolBar(watchlist, "decision")),
-    el("div", { class: "grid-split" }, planCard, reviewCard),
+  const review = source === "forward";
+  const heading = stages(review ? "review" : "decision", {
+    strategy: strategies.length + " 项策略",
+    decision: activePlan?.summary || (matchingPlans.length ? "已有交易计划" : "尚无明日交易计划"),
+    review: latestReview ? "已有盘后登记" : "尚无盘后登记"
+  });
+  const panels = review ? [reviewCard, forward.root] : [planCard,
     decisionFlow({ api, book: bookId, simulated, symbol: state.symbol, watchlist, notify: showToast,
                    initialConfirmedBuys: overview.confirmed_buys,
                    registrationId: latestReview?.actual_book_id === bookId ? latestReview.registration_id : null }),
-    ...(watchlist.some(item => item.symbol === state.symbol)
-      ? [subjectivePlanPanel({ api, book: bookId, symbol: state.symbol, strategies })] : []),
-    forward.root,
-  );
+    watchlist.some(item => item.symbol === state.symbol)
+      ? subjectivePlanPanel({ api, book: bookId, symbol: state.symbol, strategies }) : null, forward.root];
+  app.replaceChildren(heading, symbolBar(watchlist, "decision"), el("div", {class:"grid-split"}, panels));
+
 }
 
 /* ---------- View 3: Research & Strategy Lab ---------- */
@@ -890,27 +905,18 @@ async function renderLab() {
   const hash = location.hash;
   clearTimeout(state.pollTimer);
   const { bookId, symbol } = state;
-  const [watchlist, dossier, tasks, devTasks, strategies, experiments] = await Promise.all([
+  const [watchlist, dossier, tasks, devTasks, strategies, experiments, overview, plans, reviews] = await Promise.all([
     api("/api/watchlist"),
     api(`/api/research/${encodeURIComponent(state.symbol)}/dossiers`).catch(() => null),
     api("/api/research/tasks", { params: { symbol: state.symbol, kind: "dossier" } }),
     api("/api/research/tasks", { params: { symbol: state.symbol, kind: "development_experiment" } }),
     api(`/api/strategies/${encodeURIComponent(state.symbol)}`),
     api("/api/experiments", { params: { symbol: state.symbol } }),
+    api("/api/overview", {params:{book_id:bookId,include_watchlist:false}}),
+    api("/api/plans", {params:{book_id:bookId}}), api("/api/reviews", {params:{book_id:bookId}}),
   ]);
 
   if (state.view !== "lab" || location.hash !== hash || state.bookId !== bookId) return;
-  const seg = el("div", { class: "seg-switch" },
-    el("button", {
-      type: "button", class: state.labTab === "research" ? "active" : "",
-      onclick: () => go("lab", state.symbol, "research"),
-    }, "个股逻辑研究"),
-    el("button", {
-      type: "button", class: state.labTab === "experiment" ? "active" : "",
-      onclick: () => go("lab", state.symbol, "experiment"),
-    }, "策略对照实验"),
-  );
-
   const hasActive = [...tasks, ...devTasks].some(t => ["pending", "running", "cancelling"].includes(t.latest_attempt?.status));
   if (hasActive && state.view === "lab") {
     state.pollTimer = setTimeout(() => { if (state.view === "lab") renderLab(); }, 1500);
@@ -924,6 +930,7 @@ async function renderLab() {
   }
 
   if (state.view !== "lab" || location.hash !== hash || state.bookId !== bookId) return;
+  tradeDatePill.textContent = overview.trade_date || "未取得";
   const watched = watchlist.find(item => item.symbol === symbol);
   const existing = app.querySelector(".stock-card");
   const sameReader = existing?.dataset.route === hash && existing.dataset.book === bookId && existing.dataset.symbol === symbol;
@@ -941,15 +948,27 @@ async function renderLab() {
   }
   const tracking = trackingControls({ api, watchlist, book: bookId, simulated: isSimulatedBook(bookId), symbol, strategies,
     refresh: render, notify: showToast });
+  const stockPlans = plans.filter(p => p.symbol === symbol);
+  const stockReviews = reviews.filter(r => r.plans?.some(p => p.symbol === symbol));
+  const draftCount = tasks.filter(t => t.latest_attempt?.status === "draft_ready").length;
+  const blockers = [];
+  if (!strategies.some(s => s.production_eligible)) blockers.push("规则策略尚未获生产准入");
+  if (!overview.account_summary.initialized) blockers.push("账户缺少基线");
   app.replaceChildren(
-    el("div", { class: "view-bar" }, symbolBar(watchlist, "lab"), seg),
+    stages(state.labTab === "experiment" ? "strategy" : "research", {
+      research: tasks.length + " 项研究任务 · " + draftCount + " 份草稿待审阅",
+      strategy: strategies.length + " 项策略 · " + strategies.filter(s => s.production_eligible).length + " 项生产准入",
+      decision: stockPlans.length ? stockPlans.length + " 项计划" : "尚无交易计划",
+      review: stockReviews.length ? stockReviews.length + " 次盘后登记" : "尚无盘后登记"
+    }), el("div", {class:"decision-verdict"}, el("strong", {}, watched?.name || symbol), " · ",
+      blockers.join("，") || "研究与账户依据已就绪"), symbolBar(watchlist, "lab"),
     el("section", { class: "card card-head" }, el("h2", {}, watched?.name || symbol),
       watched ? tracking : el("button", { class: "btn btn-sm", onclick: async event => {
         event.currentTarget.disabled = true;
         try { await api("/api/watchlist", { method: "POST", body: { symbol } }); await render(); }
         catch (err) { showToast(err.message, true); await render(); }
       } }, "加入观察")),
-    ...(reader ? [reader] : []), content,
+    el("div", {class:reader ? "grid-split" : "stack"}, reader, content),
   );
 }
 

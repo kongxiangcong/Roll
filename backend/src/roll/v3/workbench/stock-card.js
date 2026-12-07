@@ -35,11 +35,11 @@ export function stockResult(result, previous) {
   });
   const diff = payload.diff_from_previous;
   return el("section", { class: "stock-result" }, el("h3", {}, payload.headline),
-    el("small", {}, "资料截止 " + result.public_input.snapshot.as_of + " · 依据所属期 " + (result.basis_date || "资料待补")),
+    el("small", {},  "依据所属期 " + (result.basis_date || "资料待补")),
     result.status === "delivered" ? stockReadings(result.precomputed_metrics) : null,
     findings.length ? el("ul", {}, findings) : null,
     result.parent_result_id ? details("相对上版变化",
-      el("p", {}, "上版判断 · " + (previous?.payload.headline || result.parent_result_id)),
+      el("p", {}, "上版判断 · " + (previous?.payload.headline || "未取得")),
       el("p", {}, diff?.changed_points.join("；") || "本次核验未单列变化"),
       el("p", {}, diff?.unchanged_points.join("；") || "本次核验未单列保留项")) : el("small", {}, "首版，无上版"),
     result.gaps.length ? gaps(result) : null);
@@ -61,12 +61,12 @@ function hypothesisLedger(view, confirm) {
   return el("section", { class: "stock-hypotheses" }, el("h3", {}, "活跃假设"),
     el("ul", {}, view.active_hypotheses.map(h => hypothesisRow(h, !receipt && h.status !== "falsified",
       view.layers.stock_initial.current.payload.findings, Object.hasOwn(view.closure_review.basis, h.id) ? view.closure_review.basis[h.id] : null))),
-    receipt ? el("small", {}, "已确认展示 · " + receipt.confirmed_at) :
+    receipt ? el("small", {}, "已确认展示") :
       el("button", { class: "btn btn-sm", type: "button", disabled: !view.closure_review.can_confirm, onclick: confirm }, "确认已读依据"),
     !receipt && !view.closure_review.can_confirm ? el("small", {}, "缺少已证伪假设的结案依据，请补入材料后重核") : null,
     details(`归档台账（${view.hypothesis_history.length}）`, el("ul", {}, view.hypothesis_history.map(r =>
       el("li", {}, el("strong", {}, r.hypothesis.proposition), el("p", {}, (r.reason === "fulfilled" ? "已兑现" : "已证伪") +
-        " · " + r.confirmed_at), el("small", {}, "来源版本 " + r.result_id))))));
+        " · " + r.confirmed_at), null)))));
 }
 
 export function stockCard(api, symbol, followupId, book = "real", onPublished) {

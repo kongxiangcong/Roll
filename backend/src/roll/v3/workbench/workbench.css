@@ -399,3 +399,22 @@ table.clean tbody tr:last-child td { border-bottom: 0; }
 .home-row[aria-pressed=true] { background:#eff1f4; }
 .data-gap { color:var(--ink-secondary); }
 @media(max-width:850px) { .today-stocks,.stock-metrics,.temperature { grid-template-columns:minmax(0,1fr); } .topbar-actions { margin-left:0; } }
+
+.brand h1 { font-size:15px; } .seg-nav { background:white; border:0; }
+.stages { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); border-bottom:1px solid var(--border); }
+.stages a { display:grid; gap:5px; align-content:start; padding:12px; border-right:1px solid var(--border); }
+.stages a[aria-current] { background:var(--surface-subtle); box-shadow:inset 0 -2px var(--ink); }
+.stages small,.stages span { color:var(--ink-secondary); font-size:12px; }
+@media(max-width:650px) { .stages { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+
+.market-strip { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); border-block:1px solid var(--border); }
+.market-strip > div { padding:8px 12px; border-right:1px solid var(--border); }
+.market-strip strong,.market-strip small { display:block; }
+.market-strip strong { margin:2px 0; font-size:16px; }
+.market-strip small { color:var(--ink-secondary); }
+.decision-verdict { border-left:3px solid var(--ink); background:var(--surface-subtle); padding:12px; }
+.canvas { padding-block:8px 30px; display:grid; gap:10px; }
+.topbar-actions select { width:auto; max-width:12rem; }
+.topbar .seg-nav a[aria-current=page] { background:#17191e; color:white; }
+.topbar-inner { justify-content:flex-start; }
+@media(max-width:700px) { .market-strip { grid-template-columns:repeat(3,minmax(0,1fr)); } }

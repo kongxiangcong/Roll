@@ -1,6 +1,21 @@
 import { el } from "./market-view.js";
 import { aligned, comparisonRows, gap, percent } from "./comparisons.js";
 
+export function marketStrip(overview) {
+  const b = overview.market_env.benchmark, acct = overview.account_summary;
+  const entries = [
+    [b.name,b.close ?? "未取得",percent(b.change_pct)],
+    ["20 日 / 60 日",percent(b.return_20d),percent(b.return_60d)],
+    ["20 日波动率",percent(b.volatility_20d),"60 日回撤 " + percent(b.max_drawdown_60d)],
+    ["我的票",overview.watchlist.length + " 只","自选与持仓"],
+    ["本次可分配额度",acct.cash_available_to_allocate == null ? "未取得" : "¥" + acct.cash_available_to_allocate,
+      acct.initialized ? "当前账本" : "请录入账户基线"],
+    ["持仓风险",overview.risk_exits.length + " 项","待执行退出"]
+  ];
+  return el("div", {class:"market-strip"}, entries.map(([name,value,sub]) => el("div", {}, el("small", {}, name),
+    el("strong", {class:"num"}, value), el("small", {}, sub))));
+}
+
 export function temperature(overview) {
   const market = overview.market_env.benchmark;
   const rows = overview.watchlist.filter(r => r.trade_date === overview.trade_date && r.change_pct != null);
@@ -28,7 +43,7 @@ export function todayStocks(overview, actions, lookup, selectedSymbol, onSelect)
     const metrics = row.metrics, bench = overview.market_env.benchmark;
     const windows = [1,5,20,60].map(days => ({label: days + " 日", ...aligned(metrics.closes, bench.closes, days)}));
     const absent = windows.filter(w => w.actual == null).map(w => w.label);
-    detail.replaceChildren(el("h2", {}, row.name + " · " + row.symbol),
+    detail.replaceChildren(el("div", {class:"card-head"}, el("h2", {}, row.name + " · " + row.symbol), el("strong", {class:"num"}, row.close ?? "未取得")),
       el("div", { class: "stock-metrics" },
         el("section", {}, el("h3", {}, "区间收益对比"), comparisonRows(windows),
           absent.length ? gap(absent.join("、") + "同窗收益", "阻断对应区间的对比", "同步标的与沪深 300 日线。") : null),
