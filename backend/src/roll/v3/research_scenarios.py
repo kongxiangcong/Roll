@@ -115,7 +115,7 @@ class OfflineExecutor:
                                    counter_evidence_condition="指数走高而多数可比股票下跌",
                                    depends_on=["market:breadth"], next_check_event="下个交易日池内可比收盘"))
         return dict(scenario_id=public["scenario_id"], prompt_version=public["prompt_version"],
-                    headline=headlines[public["scenario_id"]], findings=findings, hypotheses=hypotheses,
+                    headline="离线模板 · " + headlines[public["scenario_id"]], findings=findings, hypotheses=hypotheses,
                     diff_from_previous=dict(previous_result_id=public["parent_result_id"],
                                             change_type=public["decision_reason"],
                                             changed_points=public.get("changed_points", []), unchanged_points=[]),

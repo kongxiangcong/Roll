@@ -11,7 +11,7 @@
     工作台端口，默认 8765。
 
 .PARAMETER DataDir
-    数据目录，默认 .roll-data/delivery。
+    数据目录，默认 .roll-data。
 
 .PARAMETER TimeoutSeconds
     等待服务就绪的秒数，默认 60。
@@ -23,11 +23,11 @@
     pwsh scripts/restart.ps1
 
 .EXAMPLE
-    pwsh scripts/restart.ps1 -Port 8765 -DataDir .roll-data/delivery -SkipPreflight
+    pwsh scripts/restart.ps1 -Port 8765 -DataDir .roll-data -SkipPreflight
 #>
 param(
     [int]$Port = 8765,
-    [string]$DataDir = '.roll-data/delivery',
+    [string]$DataDir = '.roll-data',
     [int]$TimeoutSeconds = 60,
     [switch]$SkipPreflight
 )

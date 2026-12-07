@@ -1,5 +1,6 @@
 """Local read-only research delivery over frozen public observations."""
 from contextlib import contextmanager, ExitStack
+from copy import copy
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -67,15 +68,31 @@ def market_question(question):
 
 class ResearchService:
     def __init__(self, data_dir, provider=None, executor=None, clock=instant, *, executor_name=None, timeout=180,
-                 scenarios=None, runner=None, start_acquisition=None, submit_sync=None):
+                 scenarios=None, runner=None, resolve_executor=False, start_acquisition=None, submit_sync=None):
         self.data_dir = data_dir
         self.start_acquisition = start_acquisition
         self.submit_sync = submit_sync
         self.provider = provider
         self.runner = runner if runner is not None else scenario_runner(data_dir)
-        self.executor = executor if executor is not None else select_harness(data_dir, executor_name, timeout) or OfflineExecutor()
+        self.resolve_executor = resolve_executor and executor is None
+        self.executor_name = executor_name
+        self.timeout = timeout
+        self.executor = executor
+        if executor is None and not self.resolve_executor:
+            self.executor = select_harness(data_dir, executor_name, timeout) or OfflineExecutor()
         self.clock = clock
         self.scenarios = SCENARIOS if scenarios is None else scenarios
+
+    def _bound_service(self, purpose, *, acquisition=False):
+        bound = copy(self)
+        bound.resolve_executor = False
+        executor = select_harness(self.data_dir, self.executor_name, self.timeout)
+        if executor is None and purpose == "LIVE_RUN":
+            if acquisition:
+                return bound
+            raise ValueError("实时研究需要真实执行器。请在研究助手设置中选择 DeepSeek、Codex 或 ACP，离线验证请使用 --executor offline --purpose RECONSTRUCTED_RESEARCH。")
+        bound.executor = executor or OfflineExecutor()
+        return bound
 
     @contextmanager
     def database(self, *, write=False):
@@ -98,7 +115,8 @@ class ResearchService:
                 thread_kind = "canonical"
             if target_type != "stock" or symbol != target_id or instant(recorded_at) > instant(as_of):
                 raise ValueError("复盘线索与研究标的或截止时点不符")
-        return self._run(target_type=target_type, target_id=target_id, as_of=as_of, scenario_id=scenario_id,
+        service = self._bound_service(purpose) if self.resolve_executor else self
+        return service._run(target_type=target_type, target_id=target_id, as_of=as_of, scenario_id=scenario_id,
                          question=(question or "").strip() or None, purpose=purpose, refresh_range=refresh_range, thread_kind=thread_kind,
                          request_id=request_id, provider=self.provider, background=background, followup=followup, completion_clock=completion_clock)
 
@@ -120,6 +138,8 @@ class ResearchService:
         return dict(status=result["status"], attempts=[], result_id=result["result_id"])
 
     def sync(self, *, as_of=None, target_id="CN", purpose="LIVE_RUN", etf=None):
+        if self.resolve_executor:
+            return self._bound_service(purpose, acquisition=True).sync(as_of=as_of, target_id=target_id, purpose=purpose, etf=etf)
         from roll.v3.research_sync import prepare_sync
         initial_cutoff = timestamp(as_of or self.clock())
         request = dict(intent="sync", target_type="market", target_id=target_id, as_of=initial_cutoff,
@@ -132,10 +152,10 @@ class ResearchService:
         cutoff = timestamp(completion_clock()) if completion_clock else initial_cutoff
         layers = {}
         for scenario_id in ("market_long", "market_mid", "market_short"):
-            if self.submit_sync:
+            if self.submit_sync or self.executor is None:
                 head = self.current(target_id, scenario_id, purpose, as_of=cutoff)
-                layers[scenario_id] = dict(scenario_id=scenario_id, status="pending",
-                    decision_reason="awaiting_acquisition", request=request, check_id=None, attempt_id=None,
+                layers[scenario_id] = dict(scenario_id=scenario_id, status="pending" if self.executor else "executor_required",
+                    decision_reason="awaiting_acquisition" if self.executor else "select_research_executor", request=request, check_id=None, attempt_id=None,
                     result_id=head["result_id"] if head else None, basis_date=head["basis_date"] if head else None,
                     precomputed_metrics=head["precomputed_metrics"] if head else {})
                 continue
@@ -145,6 +165,8 @@ class ResearchService:
                 layers[scenario_id] = layer_status(db, request["request_id"], scenario_id, outcome)
         if self.start_acquisition:
             def recheck():
+                if self.executor is None:
+                    return
                 cutoff = self.clock() if as_of is None and purpose == "LIVE_RUN" else initial_cutoff
                 self._run(target_type="market", target_id=target_id, as_of=cutoff, purpose=purpose,
                           request_id=request["request_id"], provider=provider, background=True)
@@ -163,11 +185,12 @@ class ResearchService:
                     reports, prefetched = prepare_sync(self, request, completion_clock=completion_clock)
                     updated.update(reports)
                     end = completion_clock() if completion_clock else initial_cutoff
-                    outcomes = self._run(target_type="market", target_id=target_id, as_of=end, purpose=purpose,
+                    if self.executor is not None:
+                        outcomes = self._run(target_type="market", target_id=target_id, as_of=end, purpose=purpose,
                                          request_id=request["request_id"], provider=prefetched, background=True)
-                    with self.database() as db:
-                        updated["layers"] = {o["scenario_id"]: layer_status(db, request["request_id"], o["scenario_id"], o)
-                                             for o in outcomes}
+                        with self.database() as db:
+                            updated["layers"] = {o["scenario_id"]: layer_status(db, request["request_id"], o["scenario_id"], o)
+                                                 for o in outcomes}
                     updated["acquisition"] = {"status": "done"}
                 except Exception as error:
                     updated["acquisition"] = {"status": "error", "error": type(error).__name__}
@@ -441,7 +464,8 @@ class ResearchService:
         return recover_orphans(self.data_dir)
 
     def retry(self, attempt_id, *, background=False):
-        return self._retry(attempt_id, background=background, request=None)
+        service = self._bound_service(self.attempt(attempt_id)["purpose"]) if self.resolve_executor else self
+        return service._retry(attempt_id, background=background, request=None)
 
     def _retry(self, attempt_id, *, background, request):
         previous = self.attempt(attempt_id)

@@ -160,3 +160,18 @@ def test_research_sync_industry_reads_publisher_quotes_and_membership(tmp_path, 
     result = command(tmp_path, 'research', 'sync-industry', '--end', '2025-07-22')
     assert result['appended'] == 2
     assert result['symbol'] == '801055.SI'
+
+
+def test_concentration_uses_only_effective_level_one_and_replays_legacy(monkeypatch):
+    from roll.v3.market_research import industry_at
+
+    old = dict(index_symbol="801055.SI", effective_start="2021-12-13", effective_end="2026-12-02")
+    current = {**old, "index_symbol": "801050.SI", "level": 1, "effective_end": "2026-12-04"}
+    rows = [{"payload": old}, {"payload": current}]
+    monkeypatch.setattr("roll.v3.market_research.read_snapshot", lambda *a, **kw: {"observations": rows})
+    args = None, "snap", "600362.SH"
+    assert industry_at(*args, "2026-12-04", None, None) == "801050.SI"
+    assert industry_at(*args, "2026-12-02", None, None, legacy=True) == "801055.SI"
+    assert industry_at(*args, "2026-12-04", None, None, legacy=True) is None
+    rows.append({"payload": {**current, "index_symbol": "801040.SI"}})
+    assert industry_at(*args, "2026-12-04", None, None) is None

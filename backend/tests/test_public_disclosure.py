@@ -111,6 +111,8 @@ def test_pdf_catalog_original_and_correction_keep_distinct_readable_bulletins(du
                 url = f"{host}/corp/view/vCB_AllBulletinDetail.php?stockid=600362&id={i}"
                 links.append(f'<tr><td>{day}</td><td><a href="{url}">江西铜业：{title}</a></td></tr>')
             return httpx.Response(200, text="<table>" + "".join(links) + "</table>")
+        if req.url.path.endswith(".pdf"):
+            return httpx.Response(404)
         version = req.url.params["id"]
         assert req.url.host == ("money.finance.sina.com.cn" if version == "1" else "vip.stock.finance.sina.com.cn")
         return httpx.Response(200, text=f"<p>管理层讨论与分析</p><p>自产铜精矿毛利增长版本{version}。</p>")

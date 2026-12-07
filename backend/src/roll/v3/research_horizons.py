@@ -80,11 +80,18 @@ def calculate_mid(rows, calendar_extension=()):
     return result
 
 
+POLICY_FIELDS = ("measure", "target", "effective_at")
+
+
+def missing_statement_fields(value, disclosed_at):
+    missing = [] if disclosed_at else ["disclosed_at"]
+    return missing + [key for key in POLICY_FIELDS if not isinstance(value, dict) or not value.get(key)]
+
+
 def statements(history):
     return [dict(period_date=r["period_date"], disclosed_at=r["disclosed_at"],
-                 **{k: r["value"][k] for k in ("measure", "target", "effective_at")})
-            for r in history if r["disclosed_at"] and isinstance(r["value"], dict)
-            and all(r["value"].get(k) for k in ("measure", "target", "effective_at"))]
+                 **{k: r["value"][k] for k in POLICY_FIELDS})
+            for r in history if not missing_statement_fields(r["value"], r["disclosed_at"])]
 
 
 def paired_spread(left, right, *, monthly=False):
@@ -261,6 +268,9 @@ def calculate_long(rows, calendar_extension=()):
     return {"basis_date": period, "valuation_variants": variants, "other_readings": readings,
             "basis_break": last_break or None, "unpaired_latest": latest_date if latest_date > period else None,
             "plans": statements(series["policy:plan"]),
+            "depth": {"erp_current": dict(periods=1, threshold=1, sufficient=True),
+                      "erp_change": dict(periods=2 if consecutive else 1, threshold=2, sufficient=consecutive),
+                      "erp_seven_years": dict(periods=len(selected), threshold=84, sufficient=len(selected) == 84)},
             "erp": dict(period_date=period, components=price_earnings_components(series, samples, latest_basis[0]) if consecutive else None, ep=ep, y10y=y, current=ep-y,
                         change=delta_ep + negative_delta if delta_ep is not None else None,
                         delta_ep=delta_ep, negative_delta_y10y=negative_delta,

@@ -25,6 +25,9 @@ class LongHistory:
     def request(self, req):
         params = req.url.params
         self.now = "2025-12-31T19:01:00+08:00"
+        if req.url.host == "fred.stlouisfed.org":
+            code = params["id"]
+            return httpx.Response(200, text=f"observation_date,{code}\n")
         if req.url.host == "www.csindex.com.cn":
             assert params["indexCode"] == "000300"
             first, last = (date.fromisoformat(params[key]).isoformat() for key in ("startDate", "endDate"))

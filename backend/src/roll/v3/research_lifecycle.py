@@ -50,6 +50,9 @@ def run_process(argv, *, cwd, env, lock, check_state, input=b"", cleanup=()):
     import subprocess
     import sys
 
+    if sys.platform == "win32" and not cleanup:
+        from roll.v3.windows_research_process import run_windows
+        return run_windows(argv, cwd=cwd, env=env, check_state=check_state, input=input)
     if sys.platform != "linux":
         raise ProcessConfigurationError("研究进程回收配置要求 Linux")
     supervisor = Path(__file__).with_name("research_supervisor.py").resolve()

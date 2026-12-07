@@ -35,18 +35,18 @@ def catalog(data_dir):
     except (ValidationError, tomllib.TOMLDecodeError):
         raise ValueError("research-harnesses.toml 配置无效，请核对研究助手配置格式") from None
     for name, profile in config.acp.items():
-        if (not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", name) or name in ("offline", "codex")
+        if (not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", name) or name in ("offline", "codex", "deepseek")
                 or profile.network == "host"
                 or not all(arg and "\x00" not in arg for arg in profile.command)):
             raise ValueError("ACP 助手名称或启动参数无效")
-    if config.default not in ("offline", "codex", *config.acp):
+    if config.default not in ("offline", "codex", "deepseek", *config.acp):
         raise ValueError("默认研究助手未配置")
     return config
 
 
 def settings(data_dir, *, save=False, selection=None):
     config = catalog(data_dir)
-    names = ["offline", "codex", *config.acp]
+    names = ["offline", "codex", "deepseek", *config.acp]
     if save and selection is not None and selection not in names:
         raise ValueError("所选研究助手未配置")
     override = _selection(data_dir, save, selection)
@@ -73,6 +73,9 @@ def select_harness(data_dir, name, timeout):
         name = _selection(data_dir) or config.default
     if name == "offline":
         return None
+    if name == "deepseek":
+        from roll.v3.deepseek_research import DeepSeekExecutor
+        return DeepSeekExecutor(timeout)
     if name == "codex":
         return CodexExecutor(timeout)
     profile = (config or catalog(data_dir)).acp.get(name)

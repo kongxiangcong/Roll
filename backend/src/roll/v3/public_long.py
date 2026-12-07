@@ -1,4 +1,6 @@
 """Daily CSI 300 trailing PE and ChinaBond government yield curve histories."""
+import csv
+from io import StringIO
 from datetime import date, timedelta
 from html.parser import HTMLParser
 from math import isfinite
@@ -139,3 +141,53 @@ def collect_long(request, *, client, clock, data_dir):
             batch["gaps"].append(dict(series=series, reason="fetch_failed",
                                       required_evidence=f"重新获取 {source} {start} 至 {last} 的{basis}（{status}），核验 {url}"))
     return batch
+
+
+FRED_SERIES = {
+    "risk:epu": ("CHNMAINLANDEPU", "点", "中国内地报纸经济政策不确定性月度指数"),
+    "risk:tpu": ("CHNMAINLANDTPU", "点", "中国内地报纸贸易政策不确定性月度指数"),
+    "macro:us10y": ("DGS10", "%", "美联储 H.15 美国十年期国债固定期限收益率"),
+    "macro:usd_cny": ("DEXCHUS", "CNY/USD", "美联储 H.10 纽约午间美元兑人民币即期买入价"),
+}
+
+
+def collect_fred(request, *, client, clock, data_dir):
+    observations, gaps = [], []
+    for scope in request["scope"]:
+        series = scope["series"]
+        if series not in FRED_SERIES:
+            continue
+        code, unit, basis = FRED_SERIES[series]
+        start, end = scope["start"], scope["end"]
+        if refresh := request.get("refresh_range"):
+            start, end = max(start, refresh[0]), min(end, refresh[1])
+        if start > end:
+            continue
+        try:
+            response = client.get("https://fred.stlouisfed.org/graph/fredgraph.csv",
+                                  params=dict(id=code, cosd=start, coed=end))
+            response.raise_for_status()
+            reader = csv.DictReader(StringIO(response.text))
+            if reader.fieldnames != ["observation_date", code]:
+                raise ValueError("返回列与序列不符")
+            received = timestamp(clock())
+            rows = []
+            for item in reader:
+                day = date.fromisoformat(item["observation_date"]).isoformat()
+                if not start <= day <= end or item[code] in ("", "."):
+                    continue
+                value = float(item[code])
+                if not isfinite(value) or (code == "DEXCHUS" and value <= 0):
+                    raise ValueError("无效读数")
+                rows.append(dict(series=series, source="Baker, Bloom & Davis / FRED" if series.startswith("risk:") else "Federal Reserve / FRED",
+                                 period_date=day,
+                                 locator=f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={code}&cosd={day}&coed={day}",
+                                 value=value, unit=unit, basis_version=basis,
+                                 received_at=received, available_at=received, disclosed_at=None))
+            if not rows:
+                raise ValueError("区间内没有可用读数")
+            observations.extend(rows)
+        except (httpx.HTTPError, csv.Error, ValueError, TypeError, KeyError) as error:
+            gaps.append(dict(series=series, reason="fetch_failed",
+                             required_evidence=f"复核 FRED {code} 的 {start} 至 {end} 读数（{type(error).__name__}）"))
+    return dict(observations=observations, gaps=gaps)

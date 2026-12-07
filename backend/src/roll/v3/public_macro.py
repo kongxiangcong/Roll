@@ -455,3 +455,45 @@ def collect_macro(request, *, client, clock, data_dir, commit=None):
             last[key] = row["value"]
     remaining = [r for r in versions if not commit or r["series"] in (TSF, M1)]
     return {"observations": remaining, "gaps": gaps, "source_receipts": receipts}
+
+
+def collect_copper(request, *, client, clock, data_dir):
+    """Read the NBS ten-day spot price with the release's publication time."""
+    series = "commodity:copper"
+    scope = next(w for w in request["scope"] if w["series"] == series)
+    rows, seen = [], set()
+    try:
+        page = fetch_page(client, NBS)
+        for href, title in page.links:
+            match = re.fullmatch(r"(\d{4})年(\d{1,2})月([上中下])旬流通领域重要生产资料市场价格变动情况", title)
+            url = urljoin(NBS, href)
+            if not match or url in seen or urlsplit(url).netloc != "www.stats.gov.cn" or not url.startswith("https://"):
+                continue
+            seen.add(url)
+            year, month = int(match[1]), int(match[2])
+            day = str(date(year, month, {"上": 10, "中": 20, "下": calendar.monthrange(year, month)[1]}[match[3]]))
+            if not scope["start"] <= day <= scope["end"]:
+                continue
+            article = fetch_page(client, url)
+            disclosed = publication(article)
+            if not disclosed or release_time(disclosed) > instant(request["as_of"]):
+                continue
+            values = {float(cells[2].replace(",", "")) for cells in article.rows
+                      if len(cells) >= 3 and cells[0].replace(" ", "") in ("电解铜（1#）", "电解铜(1#)")
+                      and cells[1].strip() == "吨"}
+            if len(values) != 1:
+                raise ValueError("未取得唯一的 1# 电解铜本期价格")
+            value, = values
+            if not 0 < value < float("inf"):
+                raise ValueError("无效铜价")
+            received = timestamp(clock())
+            rows.append(dict(series=series, period_date=day, source="国家统计局", locator=url+"#电解铜（1#）",
+                             basis_version="流通领域重要生产资料 1# 电解铜旬均市场价格",
+                             value=value, unit="元/吨", disclosed_at=timestamp(release_time(disclosed)),
+                             received_at=received, available_at=received))
+        if not rows:
+            raise ValueError("最新发布目录内未找到所选区间的铜价")
+    except (httpx.HTTPError, ValueError, IndexError) as error:
+        return dict(observations=rows, gaps=[dict(series=series, reason="fetch_failed",
+                    required_evidence=f"复核国家统计局流通领域旬报电解铜（1#）价格与发布时间（{type(error).__name__}）")])
+    return dict(observations=rows, gaps=[])

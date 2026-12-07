@@ -1,0 +1,685 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>市场 · Roll 工作台原型</title>
+<style>
+:root{
+  --bg:#fff; --ink:#111827; --ink2:#4b5563; --ink3:#9ca3af;
+  --line:#e5e7eb; --line2:#f3f4f6; --soft:#f9fafb;
+  --up:#d92d20; --down:#0e9f6e; --mine:#111827; --mkt:#9ca3af;
+  --warn:#b45309; --warnbg:#fffbeb; --warnline:#fde68a;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  color:var(--ink);background:var(--bg);-webkit-font-smoothing:antialiased}
+.num{font-variant-numeric:tabular-nums;font-feature-settings:"tnum"}
+.up{color:var(--up)} .down{color:var(--down)} .na{color:var(--ink3)}
+
+.top{display:flex;align-items:center;gap:14px;padding:9px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.top h1{font-size:15px;font-weight:700;letter-spacing:-.01em}
+.nav{display:flex;gap:2px;margin-left:4px}
+.nav a{font-size:12.5px;color:var(--ink2);text-decoration:none;padding:4px 10px;border-radius:6px}
+.nav a:hover{background:var(--line2)}
+.nav a.on{background:var(--ink);color:#fff;font-weight:600}
+.top .sp{flex:1}
+.top .meta{font-size:11.5px;color:var(--ink3)}
+
+.tabs{display:flex;gap:0;padding:0 16px;border-bottom:1px solid var(--line)}
+.tabs button{font:inherit;font-size:13px;color:var(--ink2);background:none;border:0;cursor:pointer;
+  padding:9px 14px;border-bottom:2px solid transparent;margin-bottom:-1px}
+.tabs button:hover{color:var(--ink)}
+.tabs button.on{color:var(--ink);font-weight:600;border-bottom-color:var(--ink)}
+
+.ctl{display:flex;align-items:center;gap:14px;padding:9px 16px;background:var(--soft);
+  border-bottom:1px solid var(--line);flex-wrap:wrap}
+.ctl .grp{display:flex;align-items:center;gap:6px}
+.ctl label{font-size:11.5px;color:var(--ink3)}
+.ctl select{font:inherit;font-size:12.5px;color:var(--ink);background:#fff;border:1px solid var(--line);
+  border-radius:6px;padding:4px 8px;cursor:pointer}
+.ctl .seg{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden;background:#fff}
+.ctl .seg button{font:inherit;font-size:12px;color:var(--ink2);background:none;border:0;cursor:pointer;padding:4px 10px;
+  border-right:1px solid var(--line)}
+.ctl .seg button:last-child{border-right:0}
+.ctl .seg button.on{background:var(--ink);color:#fff;font-weight:600}
+.ctl .hint{font-size:11.5px;color:var(--ink3);margin-left:auto}
+.ctl .hint b{color:var(--warn);font-weight:600}
+
+.body{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:12px;padding:12px 16px;align-items:start}
+.card{border:1px solid var(--line);border-radius:8px;background:#fff}
+.card>h3{font-size:12.5px;font-weight:600;padding:8px 10px;border-bottom:1px solid var(--line2);
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.card>h3 .sub{font-weight:400;color:var(--ink3);font-size:11.5px}
+.card>h3 .sp{flex:1}
+.card .in{padding:8px 10px}
+.legend{display:inline-flex;gap:10px;font-size:11px;font-weight:400;color:var(--ink3)}
+.legend i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:4px;vertical-align:-1px}
+.legend .lo{border:1.5px solid var(--mkt);background:#fff}
+.legend .lm{background:var(--mine)}
+.legend .lb{width:14px;height:3px;border-radius:2px;background:#cbd5e1;vertical-align:3px}
+
+.irow{display:grid;grid-template-columns:74px minmax(0,1fr) 104px 62px;gap:10px;align-items:center;
+  padding:4px 10px;border-bottom:1px solid var(--line2);cursor:pointer}
+.irow:last-child{border-bottom:0}
+.irow:hover{background:var(--soft)}
+.irow.on{background:#f3f4f6}
+.irow .nm{font-size:12.5px;display:flex;align-items:center;gap:4px;white-space:nowrap}
+.irow .nm .dot{width:5px;height:5px;border-radius:50%;background:var(--up);flex:none}
+.irow .trk{position:relative;height:16px}
+.irow .rail{position:absolute;left:0;right:0;top:7px;height:2px;background:#e5e7eb;border-radius:2px}
+.irow .zero{position:absolute;top:3px;width:1px;height:10px;background:#cbd5e1}
+.irow .mk{position:absolute;top:3px;width:10px;height:10px;border-radius:50%;margin-left:-5px}
+.irow .mk.mkt{border:1.5px solid var(--mkt);background:#fff}
+.irow .mk.mine{background:var(--mine)}
+.irow .mk.mine.up{background:var(--up)} .irow .mk.mine.down{background:var(--down)}
+.irow .val{font-size:11.5px;text-align:right;white-space:nowrap}
+.irow .val .a{color:var(--ink3)}
+.irow .val .sep{color:#d1d5db;margin:0 3px}
+.irow .val .b{font-weight:600}
+.irow .vol{font-size:11px;color:var(--ink3);text-align:right;white-space:nowrap}
+.irow .vol b{font-weight:600;color:var(--ink2)}
+
+/* 逐日涨跌：正负分轴 */
+.divbars{display:flex;align-items:stretch;gap:2px;height:64px}
+.divbars .col{flex:1;min-width:0;display:flex;flex-direction:column}
+.divbars .col .up{height:50%;display:flex;align-items:flex-end}
+.divbars .col .dn{height:50%;display:flex;align-items:flex-start}
+.divbars .col .bar{width:100%;border-radius:1px}
+.divbars .col .up .bar{background:var(--up)}
+.divbars .col .dn .bar{background:var(--down)}
+.divbars .axis{position:relative}
+
+.vp{display:grid;grid-template-columns:52px minmax(0,1fr) 74px;gap:8px;align-items:center;margin-bottom:5px}
+.vp:last-child{margin-bottom:0}
+.vp .lab{font-size:11.5px;color:var(--ink2);white-space:nowrap}
+.vp .trk{position:relative;height:14px}
+.vp .rail{position:absolute;left:0;right:0;top:6px;height:2px;background:#e5e7eb;border-radius:2px}
+.vp .zero{position:absolute;top:2px;width:1px;height:10px;background:#cbd5e1}
+.vp .mk{position:absolute;top:2px;width:10px;height:10px;border-radius:50%;margin-left:-5px;background:var(--mine)}
+.vp .mk.up{background:var(--up)} .vp .mk.down{background:var(--down)}
+.vp .val{font-size:11.5px;text-align:right;font-weight:600;white-space:nowrap}
+
+.bars{display:flex;align-items:flex-end;gap:2px;height:46px;padding-top:4px}
+.bars .b{flex:1;min-width:0;background:#e5e7eb;border-radius:1px 1px 0 0}
+.bars .b.hi{background:var(--ink2)}
+.bars .b.na{background:repeating-linear-gradient(45deg,#f3f4f6,#f3f4f6 2px,#fff 2px,#fff 4px);border:1px dashed var(--line)}
+.barlab{display:flex;justify-content:space-between;font-size:10.5px;color:var(--ink3);margin-top:3px}
+
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;font-size:12px}
+.kv .k{color:var(--ink2)}
+.kv .v{text-align:right;font-weight:600}
+.kv .v small{display:block;font-weight:400;color:var(--ink3);font-size:11px}
+
+.gapbtn{font:inherit;font-size:11px;color:var(--warn);background:var(--warnbg);border:1px solid var(--warnline);
+  border-radius:99px;padding:1px 8px;cursor:pointer}
+.gapbtn:hover{background:#fef3c7}
+.gaplist{display:none;padding:8px 10px;background:var(--warnbg);border-top:1px solid var(--warnline);font-size:11.5px}
+.gaplist.open{display:block}
+.gaplist ul{list-style:none;display:grid;gap:6px}
+.gaplist li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px}
+.gaplist .tag{font-size:10.5px;border-radius:3px;padding:0 5px;background:#fde68a;color:#78350f;white-space:nowrap;height:17px;line-height:17px}
+.gaplist .tag.blk{background:#fecaca;color:#991b1b}
+.gaplist .tx{color:var(--ink2);line-height:1.45}
+.gaplist .tx b{color:var(--ink);font-weight:600}
+
+.note{font-size:11.5px;color:var(--ink3);line-height:1.5}
+.warnbox{padding:8px 10px;background:var(--warnbg);border:1px solid var(--warnline);border-radius:8px;
+  font-size:11.5px;color:#78350f;line-height:1.5}
+.warnbox b{font-weight:600}
+
+@media (max-width:1040px){ .body{grid-template-columns:minmax(0,1fr)} }
+@media (max-width:560px){
+  .irow{grid-template-columns:66px minmax(0,1fr);gap:4px 8px}
+  .irow .val{grid-column:2;text-align:left}
+  .irow .vol{grid-column:2;text-align:left}
+  .ctl .hint{margin-left:0;flex-basis:100%}
+}
+</style>
+</head>
+<body>
+
+<div class="top">
+  <h1>市场</h1>
+  <nav class="nav">
+    <a href="variant-d.html">今日</a>
+    <a href="market.html" class="on">市场</a>
+    <a href="research-decision.html">研究与决策</a>
+  </nav>
+  <span class="sp"></span>
+  <span class="meta">行业 2026-12-04 · ETF 资金流 2026-11-26 · 基准因指数而异</span>
+</div>
+
+<div class="tabs">
+  <button data-tab="industry" class="on">行业</button>
+  <button data-tab="etf">宽基 ETF</button>
+  <button data-tab="stock">个股信息</button>
+</div>
+
+<div class="pane" id="pane-industry">
+  <div class="ctl">
+    <div class="grp"><label for="bench">对比基准</label><select id="bench"></select></div>
+    <div class="grp"><label>窗口</label>
+      <span class="seg" id="win">
+        <button data-w="1">当日</button><button data-w="5" class="on">5 日</button><button data-w="19">19 日</button>
+      </span>
+    </div>
+    <div class="grp"><label>排序</label>
+      <span class="seg" id="sortby">
+        <button data-s="excess" class="on">超额</button><button data-s="abs">绝对涨跌</button><button data-s="vol">量能变化</button>
+      </span>
+    </div>
+    <span class="hint" id="benchhint"></span>
+  </div>
+  <div class="body">
+    <div class="card">
+      <h3><span>行业 vs 基准</span><span class="sub" id="listsub"></span><span class="sp"></span>
+        <span class="legend"><span><i class="lo"></i><span id="lg-bench">基准</span></span><span><i class="lm"></i>行业超额</span></span>
+      </h3>
+      <div id="indlist"></div>
+      <div class="in" style="border-top:1px solid var(--line2)"><div class="note" id="listnote"></div></div>
+    </div>
+    <div style="display:grid;gap:12px">
+      <div class="card">
+        <h3><span id="dt-name">行业</span><span class="sub" id="dt-sub"></span><span class="sp"></span>
+          <button class="gapbtn" data-gap="g1">缺 <span id="g1n">0</span> 项</button>
+        </h3>
+        <div class="in"><div class="kv" id="dt-kv"></div></div>
+        <div class="gaplist" id="gap-g1"></div>
+      </div>
+      <div class="card">
+        <h3><span>量价关系</span><span class="sub">成交额 vs 窗口均值</span><span class="sp"></span>
+          <span class="legend"><span><i class="lb"></i>成交额</span></span>
+        </h3>
+        <div class="in">
+          <div class="vp" id="vp5"></div>
+          <div class="vp" id="vp19"></div>
+          <div style="margin-top:10px">
+            <div class="bars" id="amtbars"></div>
+            <div class="barlab"><span id="bar-l"></span><span id="bar-r"></span></div>
+          </div>
+          <div class="note" style="margin-top:8px" id="vpnote"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3><span>逐日涨跌</span><span class="sub">20 个交易日 · 上红涨下绿跌</span></h3>
+        <div class="in">
+          <div class="divbars" id="pxbars"></div>
+          <div class="barlab"><span id="px-l"></span><span id="px-r"></span></div>
+          <div class="note" style="margin-top:8px">中线为 0。柱高按窗口内最大绝对涨跌幅归一。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="pane" id="pane-etf" style="display:none">
+  <div class="ctl">
+    <div class="grp"><label>窗口</label>
+      <span class="seg" id="etfwin">
+        <button data-w="1">当日</button><button data-w="5" class="on">5 日</button><button data-w="18">18 日</button>
+      </span>
+    </div>
+    <span class="hint" id="etfhint"></span>
+  </div>
+  <div class="body">
+    <div class="card">
+      <h3><span>宽基 ETF 分组资金流</span><span class="sub" id="etfsub"></span><span class="sp"></span>
+        <button class="gapbtn" data-gap="g2">缺 <span id="g2n">0</span> 项</button>
+      </h3>
+      <div id="etflist"></div>
+      <div class="in" style="border-top:1px solid var(--line2)"><div class="note" id="etfnote"></div></div>
+      <div class="gaplist" id="gap-g2"></div>
+    </div>
+    <div style="display:grid;gap:12px">
+      <div class="card">
+        <h3><span>篮子整体资金流与指数</span><span class="sub" id="etfidx"></span></h3>
+        <div class="in">
+          <div class="kv" id="etfkv"></div>
+          <div style="margin-top:10px">
+            <div class="divbars" id="etfbars"></div>
+            <div class="barlab"><span id="etf-l"></span><span id="etf-r"></span></div>
+          </div>
+          <div class="note" style="margin-top:8px" id="etfbarnote"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3><span>汇金披露</span><span class="sub" id="discsub"></span></h3>
+        <div class="in"><div class="kv" id="disckv"></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="pane" id="pane-stock" style="display:none">
+  <div class="ctl">
+    <div class="grp"><label for="sbench">对比基准</label><select id="sbench"></select></div>
+    <span class="hint" id="shint"></span>
+  </div>
+  <div class="body">
+    <div class="card">
+      <h3><span>观察池</span><span class="sub">点击查看趋势</span><span class="sp"></span>
+        <span class="legend"><span><i class="lo"></i><span id="slg-bench">基准</span></span><span><i class="lm"></i>个股</span></span>
+      </h3>
+      <div id="stocklist"></div>
+    </div>
+    <div style="display:grid;gap:12px">
+      <div class="card">
+        <h3><span id="st-name">个股</span><span class="sub" id="st-sub"></span></h3>
+        <div class="in"><div class="kv" id="stkv"></div></div>
+      </div>
+      <div class="card">
+        <h3><span>区间涨跌 vs 基准</span><span class="sub" id="stcmpsub"></span></h3>
+        <div class="in" id="stcmp"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="_mkt_data.js"></script>
+<script>
+const M = window.MKT;
+const $ = id => document.getElementById(id);
+const f2 = (n, d = 2) => (n === null || n === undefined || Number.isNaN(n)) ? "—" : n.toFixed(d);
+const sgn = (n, d = 2, suf = "") => (n === null || n === undefined) ? "—" : (n > 0 ? "+" : "") + n.toFixed(d) + suf;
+const tone = v => (v === null || v === undefined) ? "" : v > 0 ? "up" : v < 0 ? "down" : "";
+
+let state = { tab: "industry", bench: "000300.SH", win: 5, sort: "excess", ind: "有色金属", etfwin: 5, sbench: "000300.SH", stock: "600362.SH" };
+
+const BENCH_ORDER = ["000300.SH","000016.SH","000903.SH","000852.SH","000905.SH","000510.SH","399006.SZ","000688.SH"];
+function buildBenchSelect(sel, cur) {
+  sel.innerHTML = "";
+  BENCH_ORDER.forEach(sym => {
+    const b = M.bench[sym];
+    const o = document.createElement("option");
+    o.value = sym;
+    const usable = b.n >= 20;
+    o.textContent = b.name + (usable ? "" : (b.n === 0 ? "（未接入）" : `（仅 ${b.n} 日，不可用）`));
+    o.disabled = !usable;
+    if (sym === cur) o.selected = true;
+    sel.appendChild(o);
+  });
+}
+
+// 行业序列与基准序列取共同可得日期，双方用同一组日期算窗口收益
+function aligned(seriesA, closesB, win) {
+  const bset = closesB || {};
+  const common = seriesA.filter(p => bset[p.d] !== undefined);
+  if (common.length < win + 1) return null;
+  const a0 = common[common.length - 1].c, a1 = common[common.length - 1 - win].c;
+  const b0 = bset[common[common.length - 1].d], b1 = bset[common[common.length - 1 - win].d];
+  const ra = (a0 / a1 - 1) * 100, rb = (b0 / b1 - 1) * 100;
+  return { ra, rb, ex: ra - rb, end: common[common.length - 1].d, n: common.length, dropped: seriesA.length - common.length };
+}
+
+function niceRange(peak) {
+  const p = Math.max(Math.abs(peak), 1e-6);
+  const e = Math.pow(10, Math.floor(Math.log10(p)));
+  for (const m of [1, 1.5, 2, 3, 4, 5, 8, 10]) if (m * e >= p) return m * e;
+  return 10 * e;
+}
+
+function renderInd() {
+  const b = M.bench[state.bench];
+  const win = state.win;
+  $("lg-bench").textContent = b.name;
+
+  const rows = M.ind.map(x => {
+    const al = aligned(x.series, b.closes, win);
+    const am = x.amts;
+    let vol = null;
+    if (am.length >= win + 1) {
+      const base = am.slice(am.length - 1 - win, am.length - 1).map(p => p.a);
+      vol = (am[am.length - 1].a / (base.reduce((s, v) => s + v, 0) / base.length) - 1) * 100;
+    }
+    return { x, al, vol };
+  });
+
+  const valid = rows.filter(r => r.al);
+  const rng = niceRange(Math.max(...valid.map(r => Math.abs(r.al.ex)), 0.5));
+
+  rows.sort((p, q) => {
+    const a = p.al, c = q.al;
+    if (state.sort === "excess") return (c ? c.ex : -1e9) - (a ? a.ex : -1e9);
+    if (state.sort === "abs") return (c ? c.ra : -1e9) - (a ? a.ra : -1e9);
+    return (q.vol === null ? -1e9 : q.vol) - (p.vol === null ? -1e9 : p.vol);
+  });
+
+  const dropped = valid.length ? Math.max(...valid.map(r => r.al.dropped)) : 0;
+  $("listsub").textContent = `${b.name} · ${win} 日 · 超额量程 ±${f2(rng, 0)}pp`;
+  $("benchhint").innerHTML = dropped
+    ? `<b>${b.name} 缺 ${dropped} 个交易日</b>，已按共同可得日期对齐`
+    : `${b.name} 与行业日期完全对齐`;
+  $("listnote").innerHTML =
+    `轨道中点为 0，量程 ±${f2(rng, 0)}pp。空心圆是${b.name}，实心圆是<b>行业超额</b> —— 实心圆在右为跑赢基准。` +
+    `右列为「基准 / 行业」窗口涨跌，再右是成交额量比。`;
+
+  const list = $("indlist");
+  list.innerHTML = "";
+  rows.forEach(({ x, al, vol }) => {
+    const el = document.createElement("div");
+    el.className = "irow" + (x.name === state.ind ? " on" : "");
+    const pos = v => 50 + (v / rng) * 50;
+    let trk = `<div class="trk"><span class="rail"></span><span class="zero" style="left:50%"></span>`;
+    if (al) {
+      trk += `<span class="mk mkt" style="left:${pos(al.rb).toFixed(2)}%"></span>` +
+             `<span class="mk mine ${tone(al.ex)}" style="left:${pos(al.ex).toFixed(2)}%"></span>`;
+    }
+    trk += `</div>`;
+    el.innerHTML =
+      `<span class="nm">${x.name === "有色金属" ? '<i class="dot"></i>' : ""}${x.name}</span>` + trk +
+      `<span class="val num">` +
+        (al ? `<span class="a">${sgn(al.rb)}</span><span class="sep">/</span><span class="b ${tone(al.ra)}">${sgn(al.ra)}</span>`
+            : `<span class="na">${b.name}数据不足</span>`) + `</span>` +
+      `<span class="vol num">量 <b>${vol === null ? "—" : sgn(vol, 0, "%")}</b></span>`;
+    el.onclick = () => { state.ind = x.name; renderInd(); renderDetail(); };
+    list.appendChild(el);
+  });
+}
+
+function renderDetail() {
+  const x = M.ind.find(i => i.name === state.ind) || M.ind[0];
+  const b = M.bench[state.bench];
+  $("dt-name").textContent = x.name;
+  $("dt-sub").textContent = `基准 ${b.name} · 截至 ${x.last_date}`;
+
+  const al1 = aligned(x.series, b.closes, 1);
+  const al5 = aligned(x.series, b.closes, 5);
+  const al19 = aligned(x.series, b.closes, 19);
+  const row = (lab, al, tip) => al
+    ? `<span class="${tone(al.ra)}">${sgn(al.ra)}%</span><small>${b.name} ${sgn(al.rb)}% · 超额 ${sgn(al.ex)}pp</small>`
+    : `<span class="na">数据不足</span><small>${tip}</small>`;
+  const am = x.amts;
+  const avg = arr => arr.length ? arr.reduce((s, p) => s + p.a, 0) / arr.length : null;
+  $("dt-kv").innerHTML = [
+    ["当日涨跌", row("当日", al1, "")],
+    ["5 日涨跌", row("5 日", al5, "")],
+    ["19 日涨跌", row("19 日", al19, `行业序列仅 ${x.n} 个交易日`)],
+    ["当日成交额", am.length ? `${f2(am[am.length - 1].a, 1)} 亿` : "—"],
+    ["5 日均成交额", am.length >= 5 ? `${f2(avg(am.slice(-5)), 1)} 亿` : "—"],
+    ["20 日均成交额", am.length > 1 ? `${f2(avg(am.slice(0, -1)), 1)} 亿` : "—"],
+    ["量额来源", x.srcs.join(" + ")],
+  ].map(([k, v]) => `<span class="k">${k}</span><span class="v num">${v}</span>`).join("");
+
+  const gaps = [];
+  if (x.srcs.length > 1) gaps.push([0, "口径混杂",
+    `该行业成交额混用 ${x.srcs.join(" 与 ")} 两个来源（申万单位「Shenwan bargainsum」为亿元、investoday「CNY」为元）。已按单位归一到亿元后算量比，但<b>跨行业绝对成交额仍不可直接比较</b>。`]);
+  if (x.n < 21) gaps.push([0, "窗口不足",
+    `行业序列只有 ${x.n} 个交易日，<b>20 日窗口算不出</b>，最长可算 19 日。需把行业 trend 拉长到 21 个交易日以上。`]);
+  gaps.push([1, "资金流入流出",
+    "行业层面<b>没有净流入数据</b>，只有成交额。量能放大不等于资金净流入。要区分需接入行业资金流来源。"]);
+  const bb = M.bench[state.bench];
+  if (bb.n < 20) gaps.push([1, "基准不可用", `${bb.name} 只有 ${bb.n} 个交易日，无法做窗口对比。`]);
+  $("g1n").textContent = gaps.length;
+  $("gap-g1").innerHTML = "<ul>" + gaps.map(([blk, t, d]) =>
+    `<li><span class="tag${blk ? " blk" : ""}">${blk ? "阻断" : "提示"}</span><span class="tx"><b>${t}</b> · ${d}</span></li>`).join("") + "</ul>";
+
+  const volOf = w => {
+    if (am.length < w + 1) return null;
+    const base = am.slice(am.length - 1 - w, am.length - 1).map(p => p.a);
+    return (am[am.length - 1].a / (base.reduce((s, v) => s + v, 0) / base.length) - 1) * 100;
+  };
+  const v5 = volOf(5), v19 = volOf(19);
+  const vrng = niceRange(Math.max(Math.abs(v5 || 0), Math.abs(v19 || 0), 5));
+  const vrow = (id, lab, v) => {
+    $(id).innerHTML = v === null
+      ? `<span class="lab">${lab}</span><span class="na" style="font-size:11.5px">数据不足</span><span class="val na">—</span>`
+      : `<span class="lab">${lab}</span>` +
+        `<div class="trk"><span class="rail"></span><span class="zero" style="left:50%"></span>` +
+        `<span class="mk ${tone(v)}" style="left:${(50 + v / vrng * 50).toFixed(2)}%"></span></div>` +
+        `<span class="val num ${tone(v)}">${sgn(v, 1, "%")}</span>`;
+  };
+  vrow("vp5", "vs 5 日均", v5);
+  vrow("vp19", "vs 19 日均", v19);
+
+  const bars = $("amtbars");
+  bars.innerHTML = "";
+  const seq = am.slice(-20);
+  const mx = Math.max(...seq.map(p => p.a), 1);
+  seq.forEach((p, i) => {
+    const d = document.createElement("div");
+    d.className = "b" + (i === seq.length - 1 ? " hi" : "");
+    d.style.height = Math.max(3, (p.a / mx) * 42) + "px";
+    d.title = `${p.d} · ${f2(p.a, 1)} 亿`;
+    bars.appendChild(d);
+  });
+  $("bar-l").textContent = seq.length ? seq[0].d : "";
+  $("bar-r").textContent = seq.length ? seq[seq.length - 1].d + "（当日）" : "";
+  $("vpnote").innerHTML = `量程 ±${f2(vrng, 0)}%。<b>放量不等于资金流入</b> —— 这里只有成交额，没有买卖方向。` +
+    (v19 !== null ? ` 当日较 19 日均<b>${v19 > 0 ? "放大" : "萎缩"} ${f2(Math.abs(v19), 1)}%</b>。` : "");
+
+  const px = $("pxbars");
+  px.innerHTML = "";
+  const byDate = {};
+  x.series.forEach(p => { byDate[p.d] = p.c; });
+  const ds = M.trend_dates;
+  const rets = [];
+  for (let i = 1; i < ds.length; i++) {
+    const a = byDate[ds[i - 1]], c = byDate[ds[i]];
+    rets.push({ d: ds[i], r: (a && c) ? (c / a - 1) * 100 : null });
+  }
+  const rmx = Math.max(...rets.map(r => Math.abs(r.r || 0)), 0.5);
+  rets.forEach(r => {
+    const col = document.createElement("div");
+    col.className = "col";
+    const h = r.r === null ? 0 : Math.max(2, Math.abs(r.r) / rmx * 30);
+    col.innerHTML = `<div class="up">${r.r > 0 ? `<div class="bar" style="height:${h}px"></div>` : ""}</div>` +
+                    `<div class="dn">${r.r < 0 ? `<div class="bar" style="height:${h}px"></div>` : ""}</div>`;
+    col.title = `${r.d} · ${r.r === null ? "缺" : sgn(r.r) + "%"}`;
+    px.appendChild(col);
+  });
+  $("px-l").textContent = ds[1] || "";
+  $("px-r").textContent = ds[ds.length - 1] || "";
+}
+
+function renderEtf() {
+  const win = state.etfwin;
+  const days = M.etf.days.slice().sort((a, b) => a.d < b.d ? -1 : 1);
+  const haveFlow = days.filter(d => d.f !== null);
+  const lastFlow = haveFlow[haveFlow.length - 1];
+  $("etfsub").textContent = `分组仅 2026-11-26 单日`;
+  $("etfhint").innerHTML = `<b>ETF 资金流最新只到 ${lastFlow.d}</b>，比行情晚 8 个交易日`;
+
+  const winDays = haveFlow.slice(-win);
+  const flowSum = winDays.reduce((s, d) => s + d.f, 0);
+  const upDays = winDays.filter(d => d.f > 0).length;
+  const idx = days.filter(d => d.c !== null);
+  const lastIdx = idx[idx.length - 1], baseIdx = idx[idx.length - 1 - win];
+  const idxRet = baseIdx ? (lastIdx.c / baseIdx.c - 1) * 100 : null;
+  const mxIn = winDays.reduce((a, b) => b.f > a.f ? b : a);
+  const mxOut = winDays.reduce((a, b) => b.f < a.f ? b : a);
+
+  $("etfidx").textContent = `${M.etf.index_name || ""} ${M.etf.index_symbol || ""}`;
+  $("etfkv").innerHTML = [
+    [`${win} 日净流入`, `<span class="${tone(flowSum)}">${sgn(flowSum, 1)} 亿</span><small>${upDays}/${winDays.length} 日净流入</small>`],
+    ["单日最大净流入", `<span class="${tone(mxIn.f)}">${sgn(mxIn.f, 1)} 亿</span><small>${mxIn.d}</small>`],
+    ["单日最大净流出", `<span class="${tone(mxOut.f)}">${sgn(mxOut.f, 1)} 亿</span><small>${mxOut.d}</small>`],
+    ["同期指数涨跌", idxRet === null ? "—" : `<span class="${tone(idxRet)}">${sgn(idxRet)}%</span><small>${baseIdx.d} → ${lastIdx.d}</small>`],
+    ["期末资产规模", lastIdx.a ? `${f2(lastIdx.a, 0)} 亿<small>${lastIdx.d}</small>` : "—"],
+    ["规模变化", (() => {
+      const a0 = winDays[0] && winDays[0].a, a1 = lastIdx.a;
+      if (!a0 || !a1) return "—";
+      const v = (a1 / a0 - 1) * 100;
+      return `<span class="${tone(v)}">${sgn(v, 1)}%</span><small>${winDays[0].d} → ${lastIdx.d}</small>`;
+    })()],
+  ].map(([k, v]) => `<span class="k">${k}</span><span class="v num">${v}</span>`).join("");
+
+  const bars = $("etfbars");
+  bars.className = "divbars";
+  bars.style.height = "";
+  bars.innerHTML = "";
+  const mx = Math.max(...winDays.map(d => Math.abs(d.f)), 1);
+  winDays.forEach(d => {
+    const col = document.createElement("div");
+    col.className = "col";
+    const h = Math.max(2, Math.abs(d.f) / mx * 30);
+    col.innerHTML = `<div class="up">${d.f > 0 ? `<div class="bar" style="height:${h}px"></div>` : ""}</div>` +
+                    `<div class="dn">${d.f < 0 ? `<div class="bar" style="height:${h}px"></div>` : ""}</div>`;
+    col.title = `${d.d} · ${sgn(d.f, 1)} 亿`;
+    bars.appendChild(col);
+  });
+  $("etf-l").textContent = winDays[0].d;
+  $("etf-r").textContent = winDays[winDays.length - 1].d;
+  $("etfbarnote").innerHTML = `中线为 0，上红为净流入、下绿为净流出。<b>口径</b>：金额按「相邻交易日份额差 × 当日净值」推算，不是申赎公布的实际金额。`;
+
+  const list = $("etflist");
+  list.innerHTML = "";
+  const totals = M.etf.basket_totals.slice().sort((a, b) => parseFloat(b.flow_cny) - parseFloat(a.flow_cny));
+  const rng = niceRange(Math.max(...totals.map(t => Math.abs(parseFloat(t.flow_cny))), 1) / 1e8);
+  totals.forEach(t => {
+    const v = parseFloat(t.flow_cny) / 1e8;
+    const el = document.createElement("div");
+    el.className = "irow";
+    el.style.cursor = "default";
+    el.innerHTML = `<span class="nm">${t.group_name}</span>` +
+      `<div class="trk"><span class="rail"></span><span class="zero" style="left:50%"></span>` +
+      `<span class="mk mine ${tone(v)}" style="left:${(50 + v / rng * 50).toFixed(2)}%"></span></div>` +
+      `<span class="val num"><span class="b ${tone(v)}">${sgn(v, 1)} 亿</span></span>` +
+      `<span class="vol num">${t.fund_count} 只</span>`;
+    list.appendChild(el);
+  });
+  const sum = totals.reduce((s, t) => s + parseFloat(t.flow_cny), 0) / 1e8;
+  $("etfnote").innerHTML =
+    `分组资金流<b>只有 2026-11-26 单日</b>，所以这里不做窗口切换 —— 上方窗口只作用于右侧「篮子整体」。` +
+    `13 组合计 <b>${sgn(sum, 1)} 亿</b>。分组历史资金流缺失，无法看分组趋势。`;
+
+  const gaps = [
+    [1, "分组历史缺失", "分组资金流只有 11-26 单日，<b>无法看 5 日 / 20 日分组趋势</b>。需为 13 个指数组各自保留份额与净值历史序列。"],
+    [0, "当日算不出", "12-04 资金流缺失：份额最新只到 12-03（35/35）、净值 12-04 只有 32/35，取不到相邻交易日份额差。"],
+    [0, "口径为推算", "金额按「相邻交易日份额差 × 当日净值」推算，<b>不是申赎公布的实际金额</b>，与官方披露会有差异。"],
+  ];
+  $("g2n").textContent = gaps.length;
+  $("gap-g2").innerHTML = "<ul>" + gaps.map(([blk, t, d]) =>
+    `<li><span class="tag${blk ? " blk" : ""}">${blk ? "阻断" : "提示"}</span><span class="tx"><b>${t}</b> · ${d}</span></li>`).join("") + "</ul>";
+
+  const dc = M.etf.disclosures;
+  const rp = dc.rule_pool || {};
+  const fundKeys = Object.keys(dc.funds || {});
+  const evStatus = { no_verified_event: "无已核实事件" }[dc.event_status] || dc.event_status || "—";
+  $("discsub").textContent = `截至 ${dc.trade_date} · 截止 ${(dc.cutoff || "").slice(0, 16).replace("T", " ")}`;
+  $("disckv").innerHTML = [
+    ["规则池", `${rp.name || "—"}<small>${rp.version || ""} · 持有人 ${(rp.holders || []).length} 家</small>`],
+    ["池内成员", `<span class="${rp.member_count ? "" : "na"}">${rp.member_count || 0} 只</span>`],
+    ["观察基金", `${fundKeys.length} 只<small>持仓报告均为 no_comparable_report</small>`],
+    ["披露事件", `<span class="${(dc.events || []).length ? "" : "na"}">${(dc.events || []).length} 条</span><small>${evStatus}</small>`],
+    ["可得性假设", dc.availability_assumption || "—"],
+  ].map(([k, v]) => `<span class="k">${k}</span><span class="v">${v}</span>`).join("");
+}
+
+const STOCKS = [
+  { code: "600362.SH", name: "江西铜业", px: 23.86, chg: -4.67, r5: -2.69, r20: -10.15, r60: -38.23, vol20: 39.5, dd60: 44.2, ind: "有色金属" },
+];
+function renderStock() {
+  const b = M.bench[state.sbench];
+  $("slg-bench").textContent = b.name;
+  const list = $("stocklist");
+  list.innerHTML = "";
+  STOCKS.forEach(s => {
+    const el = document.createElement("div");
+    el.className = "irow" + (s.code === state.stock ? " on" : "");
+    el.innerHTML = `<span class="nm">${s.name}</span>` +
+      `<span class="num" style="font-size:12px;color:var(--ink3)">${s.code}</span>` +
+      `<span class="val num ${tone(s.chg)}">${sgn(s.chg)}%</span>` +
+      `<span class="vol num">${s.ind}</span>`;
+    el.onclick = () => { state.stock = s.code; renderStock(); };
+    list.appendChild(el);
+  });
+  const s = STOCKS.find(x => x.code === state.stock) || STOCKS[0];
+  $("st-name").textContent = s.name;
+  $("st-sub").textContent = `${s.code} · ${s.ind}`;
+  $("stkv").innerHTML = [
+    ["最新价", s.px.toFixed(2)],
+    ["当日涨跌", `<span class="${tone(s.chg)}">${sgn(s.chg)}%</span>`],
+    ["20 日波动率", `${f2(s.vol20, 1)}%`],
+    ["60 日最大回撤", `${f2(s.dd60, 1)}%`],
+    ["成交额", `<span class="na">未取得</span>`],
+    ["资金流入流出", `<span class="na">未取得</span>`],
+    ["换手率", `<span class="na">未取得</span>`],
+  ].map(([k, v]) => `<span class="k">${k}</span><span class="v num">${v}</span>`).join("");
+
+  $("stcmpsub").textContent = `基准 ${b.name} · 截至 ${b.last_date}`;
+  const bd = Object.keys(b.closes).sort();
+  const bret = w => (bd.length < w + 1) ? null
+    : (b.closes[bd[bd.length - 1]] / b.closes[bd[bd.length - 1 - w]] - 1) * 100;
+  const cmp = [["当日", s.chg, bret(1)], ["5 日", s.r5, bret(5)], ["20 日", s.r20, bret(20)], ["60 日", s.r60, bret(60)]];
+  const rng = niceRange(Math.max(...cmp.map(c => Math.max(Math.abs(c[1] || 0), Math.abs(c[2] || 0))), 1));
+  $("stcmp").innerHTML = cmp.map(([lab, a, bb]) => {
+    const ex = (a !== null && bb !== null) ? a - bb : null;
+    return `<div class="vp"><span class="lab">${lab}</span>` +
+      `<div class="trk"><span class="rail"></span><span class="zero" style="left:50%"></span>` +
+      (bb !== null ? `<span class="mk" style="left:${(50 + bb / rng * 50).toFixed(2)}%;background:#fff;border:1.5px solid var(--mkt)"></span>` : "") +
+      `<span class="mk ${tone(a)}" style="left:${(50 + a / rng * 50).toFixed(2)}%"></span></div>` +
+      `<span class="val num ${tone(a)}">${sgn(a)}%</span></div>` +
+      `<div class="note" style="margin:-2px 0 7px 60px">${b.name} ${bb === null ? "未取得" : sgn(bb) + "%"}` +
+      (ex !== null ? ` · 超额 <b class="${tone(ex)}">${sgn(ex)}pp</b>` : "") + `</div>`;
+  }).join("") +
+    `<div class="warnbox" style="margin-top:8px"><b>观察池只有 1 只票，量价与资金流字段未接入。</b>` +
+    `这里展示的是「基准可切换」的形态 —— 个股序列接入后，同一组件即可显示逐日量价与资金流。` +
+    `基准与个股的窗口<b>未做日期对齐</b>（个股区间收益来自工作台已有读数，基准按自身最新日算），接入后须改为共同可得日期口径。` +
+    `沪深 300 60 日收益可算，其余基准序列不足 60 日时留空。</div>`;
+}
+
+function showTab(t) {
+  state.tab = t;
+  document.querySelectorAll(".tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === t));
+  ["industry", "etf", "stock"].forEach(k => { $("pane-" + k).style.display = k === t ? "" : "none"; });
+  if (t === "industry") { renderInd(); renderDetail(); }
+  if (t === "etf") renderEtf();
+  if (t === "stock") renderStock();
+}
+
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
+$("bench").onchange = e => { state.bench = e.target.value; renderInd(); renderDetail(); };
+$("sbench").onchange = e => { state.sbench = e.target.value; renderStock(); };
+document.querySelectorAll("#win button").forEach(b => b.onclick = () => {
+  state.win = +b.dataset.w;
+  document.querySelectorAll("#win button").forEach(x => x.classList.toggle("on", x === b));
+  renderInd(); renderDetail();
+});
+document.querySelectorAll("#sortby button").forEach(b => b.onclick = () => {
+  state.sort = b.dataset.s;
+  document.querySelectorAll("#sortby button").forEach(x => x.classList.toggle("on", x === b));
+  renderInd();
+});
+document.querySelectorAll("#etfwin button").forEach(b => b.onclick = () => {
+  state.etfwin = +b.dataset.w;
+  document.querySelectorAll("#etfwin button").forEach(x => x.classList.toggle("on", x === b));
+  renderEtf();
+});
+document.querySelectorAll(".gapbtn").forEach(btn => btn.onclick = () => $("gap-" + btn.dataset.gap).classList.toggle("open"));
+
+buildBenchSelect($("bench"), state.bench);
+buildBenchSelect($("sbench"), state.sbench);
+const q = new URLSearchParams(location.search);
+if (q.get("bench") && M.bench[q.get("bench")]) {
+  state.bench = state.sbench = q.get("bench");
+  $("bench").value = state.bench;
+  $("sbench").value = state.sbench;
+}
+if (q.get("win")) { state.win = +q.get("win"); document.querySelectorAll("#win button").forEach(x => x.classList.toggle("on", +x.dataset.w === state.win)); }
+showTab(q.get("tab") || "industry");
+
+if (q.get("selftest")) {
+  const log = [];
+  const usable = BENCH_ORDER.map(s => M.bench[s]).filter(b => b.n >= 20);
+  log.push("可用基准 " + usable.map(b => b.name).join("/"));
+  usable.forEach(b => [1, 5, 19].forEach(w => {
+    log.push(`${b.name} ${w}日 可算 ${M.ind.filter(x => aligned(x.series, b.closes, w)).length}/31`);
+  }));
+  log.push("不可用 " + BENCH_ORDER.map(s => M.bench[s]).filter(b => b.n < 20).map(b => `${b.name}(${b.n}日)`).join("/"));
+  const a1 = aligned(M.ind[0].series, M.bench["000300.SH"].closes, 1);
+  log.push(`对齐校验 沪深300 当日 ${f2(a1.rb)}%（简报 -1.33%）`);
+  const bad = M.ind.filter(x => {
+    const am = x.amts; if (am.length < 6) return false;
+    const base = am.slice(am.length - 6, am.length - 1).map(p => p.a);
+    const v = (am[am.length - 1].a / (base.reduce((s, y) => s + y, 0) / base.length) - 1) * 100;
+    return Math.abs(v) > 500;
+  });
+  log.push("量比异常 " + (bad.length ? bad.map(x => x.name).join(",") : "无"));
+  const hf = M.etf.days.filter(d => d.f !== null);
+  log.push(`ETF 资金流 ${hf.length} 日，5日合计 ${f2(hf.slice(-5).reduce((s, d) => s + d.f, 0), 1)} 亿`);
+  document.title = log.join(" | ");
+}
+</script>
+</body>
+</html>

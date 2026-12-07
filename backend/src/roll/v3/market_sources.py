@@ -13,7 +13,7 @@ from roll.market.calendar import SSE_HISTORICAL_HOLIDAYS, extended_sessions, is_
 from roll.v3.storage import database
 from roll.v3.market import (
     RECONSTRUCTED_RESEARCH, SHANGHAI, append_observations, available_dates,
-    freeze_snapshot, read_snapshot,
+    freeze_snapshot, read_snapshot, stock_turnover_applies,
 )
 
 
@@ -226,6 +226,55 @@ def _tencent_bars(client, symbol, start, end, extension, clock=_received):
         previous = close
 
 
+TURNOVER_URL = 'https://push2his.eastmoney.com/api/qt/stock/kline/get'
+
+
+def turnover_observations(body, symbol, days, received):
+    data = body.get('data')
+    if body.get('rc') != 0 or not data or data.get('market') != int(symbol.endswith('.SH')) or data.get('code') != symbol.split('.')[0]:
+        raise ValueError('东方财富换手率响应与标的不符')
+    seen = set()
+    for line in data['klines']:
+        day, *values = line.split(',')
+        if day not in days:
+            continue
+        if day in seen or len(values) != 10:
+            raise ValueError('东方财富日线字段或日期重复')
+        seen.add(day)
+        if values[-1] in ('', '-'):
+            continue
+        rate = Decimal(values[-1])
+        if not rate.is_finite() or rate < 0:
+            raise ValueError('换手率无效')
+        yield dict(series='stock:turnover_rate', symbol=symbol, trade_date=day, source='eastmoney',
+                   source_ref=f'{TURNOVER_URL}#secid={data["market"]}.{data["code"]}&date={day}&field=f61',
+                   unit={'turnover_rate': '%'}, payload={'turnover_rate': str(rate)}, received_at=received)
+
+
+def fetch_turnover(client, symbol, dates, clock=_received):
+    market = 1 if symbol.endswith('.SH') else 0
+    response = client.get(TURNOVER_URL, params={'secid': f'{market}.{symbol.split(".")[0]}',
+        'klt': 101, 'fqt': 0, 'beg': min(dates).replace('-', ''), 'end': max(dates).replace('-', ''),
+        'fields1': 'f1,f2,f3,f4,f5,f6', 'fields2': 'f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61'}, timeout=20)
+    response.raise_for_status()
+    return list(turnover_observations(response.json(), symbol, dates, clock()))
+
+
+def sync_turnover(data_dir, symbol, start, end, client, refresh=False):
+    with database(data_dir) as db:
+        dates = {r[0] for r in db.execute(
+            "SELECT DISTINCT trade_date FROM observation WHERE series='daily_bar' AND symbol=? AND trade_date BETWEEN ? AND ?",
+            (symbol, str(start), str(end)))}
+        if not refresh:
+            dates.difference_update(r[0] for r in db.execute(
+                "SELECT trade_date FROM observation WHERE series='stock:turnover_rate' AND symbol=? AND source='eastmoney'",
+                (symbol,)))
+    if not dates:
+        return 0, []
+    rows = fetch_turnover(client, symbol, dates)
+    return append_observations(data_dir, rows)['appended'], sorted(dates - {r['trade_date'] for r in rows})
+
+
 def _failure_code(error):
     return f'HTTP {error.response.status_code}' if isinstance(error, httpx.HTTPStatusError) else type(error).__name__
 
@@ -259,7 +308,7 @@ def sync_daily_market(data_dir, *, symbols=DEFAULT_SYMBOLS, start='2020-01-02', 
         operations.extend((symbol, left, right) for left, right in _ranges(start, end, available, extension))
 
     appended = 0
-    if operations:
+    if operations or any(stock_turnover_applies(symbol) for symbol in symbols):
         stopped = {}
         token = None
         if any(symbol != INDUSTRY_PROXY for symbol, _, _ in operations):
@@ -312,6 +361,18 @@ def sync_daily_market(data_dir, *, symbols=DEFAULT_SYMBOLS, start='2020-01-02', 
                         except (ValueError, KeyError, IndexError, httpx.HTTPError) as error:
                             failures.append({**window, 'series': 'daily_bar', 'source': 'tencent',
                                              'error': str(error)})
+
+            for symbol in symbols:
+                if symbol in index_symbols or not stock_turnover_applies(symbol):
+                    continue
+                try:
+                    added, missing = sync_turnover(data_dir, symbol, start, end, client, refresh)
+                    appended += added
+                    if missing:
+                        failures.append(dict(symbol=symbol, series='stock:turnover_rate', source='eastmoney', missing_dates=missing))
+                except (ValueError, KeyError, TypeError, InvalidOperation, httpx.HTTPError) as error:
+                    failures.append(dict(symbol=symbol, series='stock:turnover_rate', source='eastmoney', error=_failure_code(error)))
+
 
     snapshot = freeze_snapshot(data_dir, as_of=datetime.now(timezone.utc),
                                use_mode=RECONSTRUCTED_RESEARCH, scope=scope)

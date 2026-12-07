@@ -16,7 +16,7 @@ STOCK_DEPENDENCIES = [
     _dependency("adjustment_factor", "公司行动", False, 121, "乘数与偏移", "除权日参考价", "权益生效日"),
     {**_dependency("industry_membership", "历史申万归属", False, 121, "行业代码", "带有效期的申万成分", "归属变更"),
      "history_start": "1900-01-01"},
-    _dependency("commodity:copper", "铜价", False, 121, "元/吨", "同口径铜价"),
+    _dependency("commodity:copper", "铜价", False, 121, "元/吨", "同口径铜价", "旬度公布"),
 ]
 
 
@@ -42,8 +42,9 @@ def calculate_stock(rows, calendar_extension=()):
             ratio, basis = _daily_return(float(bars[previous]["value"]["close"]), bars[day], adjustments.get(day))
             daily_factors.append(dict(date=day, factor=ratio, basis=basis, bar_id=bars[day]["id"],
                                       previous_id=bars[previous]["id"], adjustment_id=adjustments.get(day, {}).get("id")))
-        codes = {m["index_symbol"] for m in memberships
-                 if m["effective_start"] <= day <= (m.get("effective_end") or days[-1])}
+        covering = [m for m in memberships if m["effective_start"] <= day <= (m.get("effective_end") or days[-1])]
+        detail = [m for m in covering if m.get("level", 2) == 2]
+        codes = {m["index_symbol"] for m in detail or [m for m in covering if m.get("level") == 1]}
         if len(codes) != 1:
             if membership_gaps and membership_gaps[-1]["end"] == previous:
                 membership_gaps[-1]["end"] = day
@@ -67,7 +68,7 @@ def calculate_stock(rows, calendar_extension=()):
                 membership_gaps=membership_gaps,
                 turnover_rate=_number(latest.get("turnover_rate")), amount_to_mean20=amount/mean if mean and amount is not None else None,
                 max_drawdown_60=stock["60"].get("max_drawdown"),
-                coverage=_coverage(days[0], days[-1], days, [], bars, []))
+                coverage=_coverage(days[0], days[-1], days, [], bars, [], symbol=next(iter(bars.values()))["symbol"], windows=WINDOWS))
 
 
 def financial_sections(materials):

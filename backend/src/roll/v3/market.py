@@ -274,6 +274,10 @@ def _observations(db, snapshot, scope):
     for row in rows:
         item_id = '' if _uses_etf_rules(row, snapshot) else row['item_id']
         groups[row['trade_date'], item_id].append(row)
+    if scope['series'] == 'daily_bar' and groups:
+        supplements = _observations(db, snapshot, {**scope, 'series': 'stock:turnover_rate'})
+        for key in groups.keys() & supplements.keys():
+            groups[key].extend(supplements[key])
     return groups
 
 
@@ -335,6 +339,18 @@ def _decoded_observation(row, visible_at):
 def _choose(rows, snapshot, cutoff, *, candidates=None):
     if not rows:
         return None, 'missing'
+    if rows[0]['series'] == 'daily_bar' and rows[-1]['series'] == 'stock:turnover_rate':
+        bars = [row for row in rows if row['series'] == 'daily_bar']
+        rates = rows[len(bars):]
+        bar, status = _choose(bars, snapshot, cutoff)
+        rate, _ = _choose(rates, snapshot, cutoff)
+        if bar and rate and bar['payload'].get('turnover_rate') is None and rate['unit'] == {'turnover_rate': '%'}:
+            bar['payload']['turnover_rate'] = rate['payload']['turnover_rate']
+            bar['payload']['turnover_rate_evidence'] = {k: rate[k] for k in
+                ('seq', 'source', 'source_ref', 'received_at', 'selected_available_at')}
+            bar['unit']['turnover_rate'] = '%'
+            bar['selected_available_at'] = max(bar['selected_available_at'], rate['selected_available_at'])
+        return bar, status
     etf = _uses_etf_rules(rows[0], snapshot)
     current = _current_versions(rows, snapshot, cutoff, separate_items=etf)
     if not current:
@@ -372,6 +388,26 @@ def _date_range(start, end):
         day += timedelta(days=1)
 
 
+def stock_turnover_applies(symbol):
+    code, _, exchange = symbol.partition('.')
+    return (exchange == 'SH' and code.startswith(('60', '68')) or
+            exchange == 'SZ' and code.startswith(('00', '30')) or exchange == 'BJ')
+
+
+def field_coverage(rows, series, symbol):
+    rows = [row for row in rows if row['payload'].get('trading_status') != 'suspended']
+    names = set().union(*(row['payload'] for row in rows))
+    if series == 'daily_bar':
+        names.update(('open', 'high', 'low', 'close', 'volume', 'amount', 'pre_close', 'turnover_rate'))
+    periods = len({row['trade_date'] for row in rows})
+    result = {}
+    for name in sorted(names):
+        eligible = periods if name != 'turnover_rate' or stock_turnover_applies(symbol) else 0
+        present = {row['trade_date'] for row in rows if row['payload'].get(name) is not None}
+        result[name] = {'non_null': len(present) if eligible else 0, 'eligible': eligible}
+    return result
+
+
 def _coverage(scope, observations, states, warmup, extension=None):
     price_series = scope['series'] in {'daily_bar', 'daily_open'}
     actual = sorted({row['trade_date'] for row in observations})
@@ -401,7 +437,9 @@ def _coverage(scope, observations, states, warmup, extension=None):
         else:
             count = 0
     return {
-        **scope, 'first_date': actual[0] if actual else None,
+        **scope, 'periods': len(usable), 'fields': field_coverage(observations, scope['series'], scope['symbol']),
+        'depth': {'periods': len(usable), 'threshold': None, 'sufficient': None},
+        'first_date': actual[0] if actual else None,
         'last_date': actual[-1] if actual else None, 'expected_count': len(expected) if price_series else None,
         'observation_count': len(observations), 'effective_count': len(usable),
         'suspended_dates': suspended, 'gap_dates': gaps, 'calendar_unknown_dates': calendar_unknown,

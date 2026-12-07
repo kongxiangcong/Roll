@@ -203,3 +203,18 @@ def test_cross_symbol_snapshot_is_rejected_before_binding_the_experiment_run(tmp
         command(tmp_path, "experiment", "run", bank, copper_snapshot, "--run-id", "bank-run", "--at", at)
     with pytest.raises(ValueError, match="没有实验运行"):
         command(tmp_path, "experiment", "show", "bank-run")
+
+
+def test_incomplete_scope_does_not_consume_independent_window(tmp_path):
+    from roll.v3.storage import database
+
+    start, end, at = "2020-01-02", "2024-01-08", "2024-01-09T15:05:00+08:00"
+    version = command(tmp_path, "strategy", "freeze", "--acceptance-end", end, "--at", at)["strategy"]["version"]
+    args = ("market", "freeze", "600362.SH", "--start", start, "--end", end, "--as-of", at)
+    quotes = command(tmp_path, *args)
+    with pytest.raises(ValueError, match="corporate_action.*adjustment_factor"):
+        command(tmp_path, "experiment", "run", version, quotes["snapshot_id"], "--at", at)
+    with database(tmp_path) as db:
+        assert db.execute("SELECT count(*) FROM strategy_exposure").fetchone()[0] == 0
+    full = command(tmp_path, *args, "--experiment")
+    assert {r["series"] for r in full["scope"]} == {"daily_bar", "daily_open", "corporate_action", "adjustment_factor"}

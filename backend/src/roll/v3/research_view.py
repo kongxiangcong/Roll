@@ -15,6 +15,11 @@ def brief_result(result):
         "result_id", "scenario_id", "target_type", "target_id", "purpose", "thread_kind", "attempt_id",
         "status", "basis_date", "delivered_at", "parent_result_id", "precomputed_metrics", "payload", "gaps",
     )}
+    summary["executor_model_id"] = result.get("executor_model_id")
+    if summary["executor_model_id"] == "offline@v1":
+        headline = summary["payload"]["headline"]
+        if not headline.startswith("离线模板 · "):
+            summary["payload"] = {**summary["payload"], "headline": "离线模板 · " + headline}
     public = result["public_input"]
     summary["public_input"] = {"question": public.get("question"), "snapshot": {"as_of": public["snapshot"]["as_of"]}, "materials": [
         {key: material[key] for key in ("id", "title", "source", "locator") if key in material}

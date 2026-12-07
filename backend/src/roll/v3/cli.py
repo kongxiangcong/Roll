@@ -10,6 +10,7 @@ from roll.config import data_directory
 def parser():
     from roll.v3.account_cli import register_account_commands
     from roll.v3.commitment_cli import register_commitment_commands
+    from roll.v3.delivery_history import register as register_history
     from roll.v3.entitlements import register_entitlement_commands
     from roll.v3.execution_cli import register_execution_commands
     from roll.v3.experiment_cli import register_experiment_commands
@@ -25,6 +26,7 @@ def parser():
     root = argparse.ArgumentParser(prog="roll", description="Roll v3 个股研究与盘后工作台")
     root.add_argument("--data-dir", type=Path, help="本地 v3 数据目录")
     commands = root.add_subparsers(dest="command", required=True)
+    register_history(commands)
     register_market(commands)
     register_account_commands(commands)
     register_entitlement_commands(commands)

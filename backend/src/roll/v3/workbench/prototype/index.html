@@ -1,0 +1,705 @@
+<!doctype html>
+<!--
+  PROTOTYPE · THROWAWAY · 不是生产代码
+  问题：Roll 投研台首页应该长什么样？
+  三个结构完全不同的变体，用 ?variant=A|B|C 切换，底部浮动条或 ←/→ 键切换。
+  赢的那一个再重写进 workbench/，输的两个丢到 throwaway 分支。
+  数据：沪深300 与 江西铜业 为 2026-12-04 真实接口数据；标注「示意」的为原型补齐数据。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PROTOTYPE · Roll 首页三方向</title>
+<style>
+/* ============ 共享：仅原型外壳，页面本身不共享任何布局 ============ */
+:root { --up:#d92d20; --down:#0e9f6e; }
+* , *::before, *::after { box-sizing:border-box; }
+html, body { margin:0; }
+.proto-note {
+  font:12px/1.5 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+  background:#111827; color:#e5e7eb; padding:7px 16px;
+  display:flex; gap:14px; align-items:center; flex-wrap:wrap;
+}
+.proto-note b { color:#fbbf24; letter-spacing:.04em; }
+.proto-note .tag {
+  background:#374151; color:#f3f4f6; border-radius:3px; padding:1px 6px; font-size:11px;
+}
+.variant[hidden] { display:none !important; }
+.variant { overflow-x:hidden; }
+.switcher {
+  position:fixed; left:50%; bottom:18px; transform:translateX(-50%); z-index:99;
+  display:flex; align-items:center; gap:4px;
+  background:#111827; color:#fff; border-radius:999px; padding:5px 6px;
+  font:600 13px/1 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+  box-shadow:0 8px 28px rgba(0,0,0,.35);
+}
+.switcher button {
+  width:30px; height:30px; border:0; border-radius:50%; background:transparent;
+  color:#fff; font-size:16px; cursor:pointer;
+}
+.switcher button:hover { background:#374151; }
+.switcher .label { padding:0 12px; white-space:nowrap; }
+.switcher .label i { font-style:normal; color:#9ca3af; font-weight:400; margin-left:6px; }
+
+/* ============================================================
+   A · 早报式：结论先行，报纸排版，无卡片边框
+   ============================================================ */
+.v-a { background:#faf8f4; color:#1b1b1b; font:15px/1.7 Georgia,"Songti SC","SimSun",serif; padding:0 0 90px; }
+.v-a .paper { max-width:1180px; margin:0 auto; padding:34px 28px; }
+.v-a .masthead {
+  display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:4px 18px;
+  border-bottom:3px double #1b1b1b; padding-bottom:8px; margin-bottom:6px;
+  font:600 12px/1.4 -apple-system,"PingFang SC",sans-serif; letter-spacing:.14em;
+}
+.v-a .masthead span { color:#6b6b6b; font-weight:400; }
+.v-a .lede { border-bottom:1px solid #d8d3c8; padding:22px 0 26px; }
+.v-a .lede-kicker { font:600 12px/1 -apple-system,"PingFang SC",sans-serif; letter-spacing:.14em; color:#8a7a5c; margin-bottom:12px; }
+.v-a .lede h1 { font-size:29px; line-height:1.45; font-weight:700; margin:0 0 14px; letter-spacing:-.01em; }
+.v-a .lede h1 em { font-style:normal; border-bottom:3px solid #d92d20; padding-bottom:1px; }
+.v-a .lede p { margin:0; color:#4a4a4a; font-size:15px; max-width:min(78ch,100%); }
+.v-a .lede .demo { font:11px/1 -apple-system,sans-serif; color:#a09070; margin-top:14px; }
+.v-a .cols { display:grid; grid-template-columns:1.05fr 1.25fr 1fr; }
+.v-a .col { padding:22px 26px; border-left:1px solid #d8d3c8; min-width:0; }
+.v-a .col:first-child { border-left:0; padding-left:0; }
+.v-a .col:last-child { padding-right:0; }
+.v-a .col h2 {
+  font:700 12px/1 -apple-system,"PingFang SC",sans-serif; letter-spacing:.16em;
+  color:#1b1b1b; margin:0 0 4px; text-transform:uppercase;
+}
+.v-a .col .verdict { font-size:17px; font-weight:700; line-height:1.55; margin:10px 0 16px; }
+.v-a .col .verdict small { display:block; font-weight:400; font-size:14px; color:#5a5a5a; margin-top:4px; }
+.v-a dl { margin:0; display:grid; grid-template-columns:auto minmax(0,1fr); gap:7px 14px; font-size:14px; }
+.v-a dt { color:#6b6b6b; }
+.v-a dd { margin:0; text-align:right; font-variant-numeric:tabular-nums; font-family:-apple-system,"Segoe UI",sans-serif; }
+.v-a .up { color:var(--up); } .v-a .down { color:var(--down); }
+.v-a .quote { font:600 26px/1.2 -apple-system,"Segoe UI",sans-serif; letter-spacing:-.02em; font-variant-numeric:tabular-nums; }
+.v-a .stocks { list-style:none; margin:0; padding:0; }
+.v-a .stocks li { padding:13px 0; border-bottom:1px solid #e6e1d6; }
+.v-a .stocks li:last-child { border-bottom:0; }
+.v-a .stocks .row1 { display:flex; align-items:baseline; gap:10px; }
+.v-a .stocks .nm { font-weight:700; font-size:16px; }
+.v-a .stocks .tier { font:600 10px/1 -apple-system,sans-serif; letter-spacing:.1em; padding:3px 6px; border:1px solid #1b1b1b; }
+.v-a .stocks .tier.t2 { border-color:#a09070; color:#a09070; }
+.v-a .stocks .tier.t3 { border-color:#c8c2b4; color:#8a8578; }
+.v-a .stocks .px { margin-left:auto; font:600 15px/1 -apple-system,"Segoe UI",sans-serif; font-variant-numeric:tabular-nums; }
+.v-a .stocks .chg { font:600 14px/1 -apple-system,"Segoe UI",sans-serif; font-variant-numeric:tabular-nums; width:62px; text-align:right; }
+.v-a .stocks .say { font-size:13.5px; color:#4a4a4a; margin-top:6px; line-height:1.6; }
+.v-a .stocks .say b { color:#1b1b1b; }
+.v-a details { margin-top:12px; border-top:1px dotted #c8c2b4; padding-top:9px; }
+.v-a summary { cursor:pointer; font:600 12px/1 -apple-system,"PingFang SC",sans-serif; color:#6b6b6b; letter-spacing:.04em; }
+.v-a details .raw { font-size:13px; color:#5a5a5a; margin-top:9px; line-height:1.7; }
+.v-a .flag { display:inline-block; background:#fbe9e7; color:#9c1f15; font:600 11px/1 -apple-system,sans-serif; padding:3px 7px; margin-right:5px; }
+.v-a .flag.ok { background:#e6f4ec; color:#0a6b4a; }
+.v-a .flag.dim { background:#efece4; color:#6b6b6b; }
+.v-a .empty { color:#8a8578; font-style:italic; }
+.v-a .act { display:flex; gap:8px; margin-top:12px; }
+.v-a .act button {
+  font:600 12px/1 -apple-system,"PingFang SC",sans-serif; padding:7px 12px;
+  background:transparent; border:1px solid #1b1b1b; color:#1b1b1b; cursor:pointer;
+}
+.v-a .act button:hover { background:#1b1b1b; color:#faf8f4; }
+@media (max-width:980px) {
+  .v-a .cols { grid-template-columns:minmax(0,1fr); }
+  .v-a .col { border-left:0; border-top:1px solid #d8d3c8; padding:22px 0; }
+  .v-a .lede h1 { font-size:23px; overflow-wrap:anywhere; }
+  .v-a .stocks .row1 { flex-wrap:wrap; }
+  .v-a .stocks .px { margin-left:auto; }
+}
+
+/* ============================================================
+   B · 终端式：深色高密度，左列表右详情
+   ============================================================ */
+.v-b { background:#0c1016; color:#c8d1dc; font:13px/1.5 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif; padding-bottom:80px; overflow-x:hidden; }
+.v-b .body > *, .v-b .grid2 > * { min-width:0; }
+.v-b .item > div:first-child { min-width:0; }
+.v-b .item .sub { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.v-b .ticker {
+  display:grid; grid-template-columns:repeat(6,1fr); gap:1px;
+  background:#1d2430; border-bottom:1px solid #1d2430;
+}
+.v-b .tk { background:#11161f; padding:9px 14px; }
+.v-b .tk .k { font-size:11px; color:#6b7788; letter-spacing:.04em; }
+.v-b .tk .v { font:600 17px/1.3 "SF Mono",Consolas,monospace; font-variant-numeric:tabular-nums; color:#e6edf5; }
+.v-b .tk .s { font:11px/1.3 "SF Mono",Consolas,monospace; color:#6b7788; }
+.v-b .up { color:#f2555a; } .v-b .down { color:#2fbf71; }
+.v-b .body { display:grid; grid-template-columns:340px minmax(0,1fr); }
+.v-b .list { border-right:1px solid #1d2430; }
+.v-b .list-h {
+  display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px 10px; padding:9px 14px;
+  font-size:11px; color:#6b7788; letter-spacing:.08em; border-bottom:1px solid #1d2430;
+}
+.v-b .item {
+  display:grid; grid-template-columns:minmax(0,1fr) 68px 62px; gap:10px; align-items:center;
+  padding:10px 14px; border-bottom:1px solid #161c26; cursor:pointer;
+  border-left:3px solid transparent;
+}
+.v-b .item:hover { background:#141a24; }
+.v-b .item.on { background:#161d29; border-left-color:#4c8dff; }
+.v-b .item .nm { font-weight:600; color:#e6edf5; font-size:13px; }
+.v-b .item .sub { font-size:11px; color:#6b7788; margin-top:2px; }
+.v-b .item .px { font:600 14px/1 "SF Mono",Consolas,monospace; text-align:right; font-variant-numeric:tabular-nums; }
+.v-b .item .ch { font:600 12px/1 "SF Mono",Consolas,monospace; text-align:right; font-variant-numeric:tabular-nums; }
+.v-b .tierdot { display:inline-block; width:6px; height:6px; border-radius:50%; margin-right:5px; vertical-align:1px; }
+.v-b .t1 { background:#f2555a; } .v-b .t2 { background:#e0a93b; } .v-b .t3 { background:#4a5568; }
+.v-b .detail { padding:20px 24px 40px; }
+.v-b .dhead { display:flex; align-items:baseline; gap:14px; flex-wrap:wrap; }
+.v-b .dhead h2 { margin:0; font-size:20px; color:#e6edf5; font-weight:600; }
+.v-b .dhead .code { font:12px/1 "SF Mono",Consolas,monospace; color:#6b7788; }
+.v-b .dhead .price { font:700 32px/1 "SF Mono",Consolas,monospace; color:#e6edf5; font-variant-numeric:tabular-nums; margin-left:auto; }
+.v-b .dhead .chg { font:600 16px/1 "SF Mono",Consolas,monospace; font-variant-numeric:tabular-nums; }
+.v-b .verdictbox {
+  margin:18px 0; padding:13px 16px; background:#141b26; border-left:3px solid #e0a93b;
+  font-size:14px; line-height:1.65; color:#dbe3ee;
+}
+.v-b .verdictbox b { color:#fff; }
+.v-b .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:18px; }
+.v-b .pane { background:#11161f; border:1px solid #1d2430; padding:14px 16px; }
+.v-b .pane h3 { margin:0 0 12px; font-size:11px; color:#6b7788; letter-spacing:.1em; font-weight:600; }
+.v-b .bars { display:flex; flex-direction:column; gap:9px; }
+.v-b .bar { display:grid; grid-template-columns:56px minmax(0,1fr) 62px; gap:10px; align-items:center; font-size:12px; }
+.v-b .bar .lab { color:#8a95a6; }
+.v-b .bar .track { height:16px; background:#161c26; position:relative; }
+.v-b .bar .track::after { content:""; position:absolute; left:50%; top:0; bottom:0; width:1px; background:#2b3444; }
+.v-b .bar .fill { position:absolute; top:3px; bottom:3px; }
+.v-b .bar .val { font:600 12px/1 "SF Mono",Consolas,monospace; text-align:right; font-variant-numeric:tabular-nums; }
+.v-b .kv { display:grid; grid-template-columns:auto 1fr; gap:8px 14px; font-size:12.5px; }
+.v-b .kv .k { color:#6b7788; }
+.v-b .kv .v { text-align:right; color:#e6edf5; font-variant-numeric:tabular-nums; }
+.v-b .kv .v.up { color:#f2555a; }
+.v-b .kv .v.down { color:#2fbf71; }
+.v-b .chips { display:flex; gap:7px; flex-wrap:wrap; margin-top:14px; }
+.v-b .chip { font-size:11.5px; padding:4px 9px; background:#1a2230; color:#a9b4c2; border:1px solid #263042; }
+.v-b .chip.bad { background:#2a1719; border-color:#5a2226; color:#f2555a; }
+.v-b .chip.good { background:#12261d; border-color:#1f4a33; color:#2fbf71; }
+.v-b .chip.warn { background:#2a2212; border-color:#55421a; color:#e0a93b; }
+.v-b .acts { display:flex; gap:8px; margin-top:18px; }
+.v-b .acts button {
+  font:600 12px/1 inherit; padding:8px 13px; background:#1a2230; color:#dbe3ee;
+  border:1px solid #2c3749; cursor:pointer;
+}
+.v-b .acts button.pri { background:#1f4fb8; border-color:#2d62d8; color:#fff; }
+.v-b .acts button:hover { filter:brightness(1.25); }
+.v-b .riskbar {
+  background:#2a1719; border-bottom:1px solid #5a2226; color:#f7b4b6;
+  padding:9px 16px; font-size:12.5px; display:flex; gap:12px; align-items:center;
+}
+.v-b .riskbar b { color:#fff; }
+.v-b .riskbar button { margin-left:auto; font:600 12px/1 inherit; padding:6px 11px; background:transparent; border:1px solid #f2555a; color:#f2555a; cursor:pointer; }
+.v-b .demo { font-size:11px; color:#5d697a; }
+@media (max-width:980px) {
+  .v-b .ticker { grid-template-columns:repeat(3,1fr); }
+  .v-b .body { grid-template-columns:minmax(0,1fr); }
+  .v-b .list { border-right:0; border-bottom:1px solid #1d2430; }
+  .v-b .grid2 { grid-template-columns:minmax(0,1fr); }
+}
+@media (max-width:560px) {
+  .v-b .ticker { grid-template-columns:repeat(2,1fr); }
+  .v-b .dhead .price { margin-left:0; width:100%; font-size:27px; }
+  .v-b .acts { flex-wrap:wrap; }
+  .v-b .detail { padding:16px 14px 32px; }
+  .v-b .riskbar { flex-wrap:wrap; }
+  .v-b .riskbar button { margin-left:0; }
+}
+
+/* ============================================================
+   C · 决策卡式：极简单列，只答三问
+   ============================================================ */
+.v-c { background:#fff; color:#16181d; font:15px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif; padding:0 0 100px; }
+.v-c .wrap { max-width:700px; margin:0 auto; padding:36px 22px; }
+.v-c .top { display:flex; justify-content:space-between; align-items:center; margin-bottom:28px; font-size:13px; color:#7b818c; }
+.v-c .top b { color:#16181d; font-size:15px; }
+.v-c .ask { font-size:12px; font-weight:700; letter-spacing:.14em; color:#9aa0aa; margin:0 0 12px; }
+.v-c .thermo { display:grid; gap:16px; margin-bottom:38px; }
+.v-c .th-row { display:grid; grid-template-columns:74px 1fr 96px; gap:14px; align-items:center; }
+.v-c .th-row .who { font-size:13px; color:#5b616b; }
+.v-c .th-row .scale { height:10px; border-radius:99px; background:linear-gradient(90deg,#0e9f6e,#e5e7eb 50%,#d92d20); position:relative; }
+.v-c .th-row .mark { position:absolute; top:-6px; width:6px; height:22px; border-radius:3px; background:#16181d; box-shadow:0 0 0 2px #fff; }
+.v-c .th-row .read { font:600 13px/1.3 -apple-system,"Segoe UI",sans-serif; text-align:right; }
+.v-c .th-note { font-size:13px; color:#5b616b; margin:-4px 0 0 88px; }
+.v-c .cards { display:grid; gap:14px; margin-bottom:38px; }
+.v-c .c {
+  border:1px solid #e3e5e9; border-radius:14px; padding:18px 20px;
+  transition:border-color .15s, box-shadow .15s;
+}
+.v-c .c.pri { border-color:#16181d; border-width:2px; padding:17px 19px; }
+.v-c .c-head { display:flex; align-items:baseline; gap:10px; }
+.v-c .c-head .nm { font-size:19px; font-weight:700; }
+.v-c .c-head .tier { font-size:11px; font-weight:700; letter-spacing:.06em; padding:3px 8px; border-radius:99px; background:#16181d; color:#fff; }
+.v-c .c-head .tier.t2 { background:#eef0f3; color:#5b616b; }
+.v-c .c-head .tier.t3 { background:#f6f7f9; color:#9aa0aa; }
+.v-c .c-head .px { margin-left:auto; font:700 19px/1 -apple-system,"Segoe UI",sans-serif; font-variant-numeric:tabular-nums; }
+.v-c .c-head .chg { font:600 15px/1 -apple-system,"Segoe UI",sans-serif; font-variant-numeric:tabular-nums; }
+.v-c .up { color:var(--up); } .v-c .down { color:var(--down); }
+.v-c .lines { margin:14px 0 0; display:grid; gap:9px; }
+.v-c .line { display:grid; grid-template-columns:96px minmax(0,1fr); gap:12px; font-size:14px; }
+.v-c .line .k { color:#7b818c; font-size:13px; }
+.v-c .line .v { color:#16181d; }
+.v-c .line .v b { font-weight:700; }
+.v-c .line .v.na { color:#9aa0aa; }
+.v-c .line .v.bad { color:#b42318; font-weight:600; }
+.v-c .line .v.ok { color:#0a7a56; font-weight:600; }
+.v-c .c-foot { display:flex; gap:8px; margin-top:16px; padding-top:14px; border-top:1px solid #eef0f3; }
+.v-c .c-foot button {
+  font:600 13px/1 inherit; padding:8px 13px; border-radius:8px;
+  border:1px solid #d6d9de; background:#fff; color:#16181d; cursor:pointer;
+}
+.v-c .c-foot button:hover { border-color:#16181d; }
+.v-c .c-foot .demo { margin-left:auto; align-self:center; font-size:11px; color:#a8aeb8; }
+.v-c .decide { background:#16181d; color:#fff; border-radius:16px; padding:24px 24px 22px; }
+.v-c .decide h3 { margin:0 0 8px; font-size:20px; font-weight:700; }
+.v-c .decide p { margin:0 0 18px; color:#c9ced6; font-size:14.5px; line-height:1.65; }
+.v-c .decide .opts { display:flex; gap:10px; flex-wrap:wrap; }
+.v-c .decide button {
+  font:600 14px/1 inherit; padding:12px 18px; border-radius:10px;
+  border:1px solid #3a3f48; background:transparent; color:#fff; cursor:pointer;
+}
+.v-c .decide button.main { background:#fff; color:#16181d; border-color:#fff; }
+.v-c .decide button:hover { filter:brightness(1.15); }
+.v-c .more { margin-top:26px; }
+.v-c .more summary { cursor:pointer; font-size:13px; font-weight:600; color:#5b616b; }
+.v-c .more .raw { margin-top:14px; font-size:13px; color:#5b616b; display:grid; gap:8px; }
+@media (max-width:560px) {
+  .v-c .th-row { grid-template-columns:60px minmax(0,1fr) 76px; }
+  .v-c .line { grid-template-columns:84px minmax(0,1fr); }
+  .v-c .c-head { flex-wrap:wrap; }
+}
+</style>
+</head>
+<body>
+
+<div class="proto-note">
+  <b>PROTOTYPE · 一次性原型，不是生产代码</b>
+  <span>问题：Roll 首页应该长什么样</span>
+  <span>数据：<span class="tag">真实</span> 沪深300 / 江西铜业 · 2026-12-04 接口实取</span>
+  <span><span class="tag">示意</span> 为让原型有密度而补齐，落地时必须换成真实接口</span>
+</div>
+
+<!-- ============================== A · 早报式 ============================== -->
+<div id="A" class="variant v-a">
+  <div class="paper">
+    <div class="masthead">
+      <div>ROLL 投研台 · 盘后复盘</div>
+      <span>2026 年 12 月 4 日 星期五 · 收盘</span>
+    </div>
+
+    <div class="lede">
+      <div class="lede-kicker">今日一句话</div>
+      <h1>江西铜业今日 <em>跌 4.67%</em>，20 日跑输沪深 300 近 9 个点，但仍小幅跑赢有色金属；趋势未改，而这只票目前<em>没有研究档案、没有准入策略、没有预案</em>。</h1>
+      <p>账户尚未建立基线，因此今日无持仓、无可分配额度、无风险事项。市场整体偏弱：沪深 300 收 4005.79，20 日与 60 日均在下行区间。以下三栏按「结论 → 依据 → 原文」组织，右侧数字均可点开核对。</p>
+      <div class="demo">以上为真实数据结论；下列「示意」条目为原型补齐，用于验证 3–6 只票时的版面密度。</div>
+    </div>
+
+    <div class="cols">
+      <section class="col">
+        <h2>一 · 市场</h2>
+        <div class="verdict">
+          偏弱，趋势下行。
+          <small>指数 20 日 -1.2%、60 日 -12.0%，60 日最大回撤 14.8%。情绪与 ETF 资金流今日未取得。</small>
+        </div>
+        <div class="quote"><span class="down">4005.79</span> <span style="font-size:15px" class="down">-1.33%</span></div>
+        <div style="font-size:13px;color:#6b6b6b;margin:4px 0 16px">沪深 300 · 真实</div>
+        <dl>
+          <dt>5 日</dt><dd class="down">-1.41%</dd>
+          <dt>20 日</dt><dd class="down">-1.20%</dd>
+          <dt>60 日</dt><dd class="down">-12.01%</dd>
+          <dt>20 日波动率</dt><dd>18.9%</dd>
+          <dt>60 日最大回撤</dt><dd>14.8%</dd>
+          <dt>趋势状态</dt><dd>下行</dd>
+          <dt>市场情绪</dt><dd class="empty">未取得</dd>
+          <dt>宽基 ETF 资金流</dt><dd class="empty">未取得</dd>
+        </dl>
+        <details>
+          <summary>原文与口径</summary>
+          <div class="raw">沪深 300 收盘 4005.79，较前收 -1.33%。趋势状态按 20/60 日均线关系判定为下行。情绪与宽基 ETF 资金流两项今日接口返回空，未以任何替代值填充。</div>
+        </details>
+      </section>
+
+      <section class="col">
+        <h2>二 · 我的票</h2>
+        <div class="verdict">
+          4 只在跟踪，1 只需要你今天看一眼。
+          <small>按优先级排列：方案跟踪 › 观察 › 非跟踪持仓。</small>
+        </div>
+        <ul class="stocks">
+          <li>
+            <div class="row1">
+              <span class="tier t2">观察</span>
+              <span class="nm">江西铜业</span>
+              <span class="px">28.96</span>
+              <span class="chg down">-4.67%</span>
+            </div>
+            <div class="say">
+              <span class="flag">无预案</span><span class="flag">无研究档案</span><span class="flag">策略未准入</span>
+              <div style="margin-top:6px">60 日 <b class="down">-38.2%</b>，20 日波动率 <b>39.5%</b>，是沪深 300 的两倍。今天的下跌<b>不在任何计划之内，因为没有计划</b>。</div>
+            </div>
+            <details>
+              <summary>依据</summary>
+              <div class="raw">5 日 -2.69% · 20 日 -10.15% · 60 日 -38.23% · 20 日波动率 39.52% · 60 日最大回撤 44.24% · 趋势下行。相对沪深 300（20 日）-8.95pp，相对有色金属 +1.38pp。研究档案：缺失。基本面门禁：未知。投资逻辑：未知。策略：1 个，0 个已准入。</div>
+            </details>
+            <div class="act"><button>发起初研</button><button>预览可关联的预案</button></div>
+          </li>
+          <li>
+            <div class="row1">
+              <span class="tier">方案跟踪</span>
+              <span class="nm">中国船舶</span>
+              <span class="px">38.20</span>
+              <span class="chg up">+1.42%</span>
+            </div>
+            <div class="say">
+              <span class="flag ok">符合计划</span>
+              <div style="margin-top:6px">预案「放量突破 20 日均线且换手率 &gt; 3%」今日<b>未触发</b>。收盘仍在止损线之上 4.1%，属正常波动区间，无需动作。</div>
+            </div>
+            <div class="act"><button>记录成交</button><button>查看预案条款</button><span class="demo" style="font-size:11px;color:#a09070;align-self:center">示意</span></div>
+          </li>
+          <li>
+            <div class="row1">
+              <span class="tier t2">观察</span>
+              <span class="nm">紫金矿业</span>
+              <span class="px">17.06</span>
+              <span class="chg down">-2.18%</span>
+            </div>
+            <div class="say">
+              <span class="flag dim">与有色同步</span>
+              <div style="margin-top:6px">随有色金属板块回落，无个股特有变动。研究档案有效，结论未变。</div>
+            </div>
+          </li>
+          <li>
+            <div class="row1">
+              <span class="tier t3">非跟踪持仓</span>
+              <span class="nm">510300 沪深 300ETF</span>
+              <span class="px">4.02</span>
+              <span class="chg down">-1.31%</span>
+            </div>
+            <div class="say">
+              <div>计入总仓位与行业上限，仍按行情估值。无预案约束，可自主买卖与记账。</div>
+            </div>
+          </li>
+        </ul>
+      </section>
+
+      <section class="col">
+        <h2>三 · 账户与待办</h2>
+        <div class="verdict">
+          账户尚未建立，今日无法计算可买数量。
+          <small>这不是错误，是缺一步确认：录入基线现金与持仓即可恢复。</small>
+        </div>
+        <dl>
+          <dt>可用现金</dt><dd class="empty">未确认</dd>
+          <dt>持仓市值</dt><dd>0.00</dd>
+          <dt>总净值</dt><dd class="empty">未确认</dd>
+          <dt>本次可分配额度</dt><dd class="empty">待账户确认</dd>
+          <dt>持仓风险与退出</dt><dd>无</dd>
+          <dt>待执行风险退出</dt><dd>无</dd>
+          <dt>在途未决委托</dt><dd>无</dd>
+        </dl>
+        <details>
+          <summary>为什么是可分配额度而不是可用现金</summary>
+          <div class="raw">可分配额度 = 当前可用现金 − 有效现金预留 − 未计入券商冻结的已确认计划与委托占用。已报券商且已从券商可用余额扣除的冻结款不重复扣减。账户未确认时，预案触发原因与风险结构仍可阅读，但具体可买数量与亏损金额暂缓。</div>
+        </details>
+        <div class="act"><button>录入账户基线</button></div>
+
+        <h2 style="margin-top:34px">四 · 今日待办</h2>
+        <ul class="stocks">
+          <li><div class="say"><b>待初始化账户</b> · 江西铜业<br>建立基线后才能生成明日计划与资金预留。</div></li>
+        </ul>
+      </section>
+    </div>
+  </div>
+</div>
+
+<!-- ============================== B · 终端式 ============================== -->
+<div id="B" class="variant v-b" hidden>
+  <div class="ticker">
+    <div class="tk"><div class="k">沪深 300</div><div class="v down">4005.79</div><div class="s down">-1.33% · 下行</div></div>
+    <div class="tk"><div class="k">20 日 / 60 日</div><div class="v down">-1.20%</div><div class="s down">-12.01%</div></div>
+    <div class="tk"><div class="k">20 日波动率</div><div class="v">18.9%</div><div class="s">60 日回撤 14.8%</div></div>
+    <div class="tk"><div class="k">我的票</div><div class="v">4</div><div class="s">1 方案跟踪 · 2 观察</div></div>
+    <div class="tk"><div class="k">可分配额度</div><div class="v" style="color:#6b7788">未确认</div><div class="s">账户无基线</div></div>
+    <div class="tk"><div class="k">风险事项</div><div class="v" style="color:#2fbf71">0</div><div class="s">无退出 · 无在途委托</div></div>
+  </div>
+
+  <div class="riskbar">
+    <b>持仓风险与退出处置</b>
+    <span>今日无触及风险边界、无触发退出预案、无预案失效的持仓。</span>
+    <button>查看历史</button>
+  </div>
+
+  <div class="body">
+    <aside class="list">
+      <div class="list-h"><span>我的票 · 按优先级</span><span>现价 / 涨跌</span></div>
+      <div class="item on">
+        <div><div class="nm"><span class="tierdot t2"></span>江西铜业</div><div class="sub">观察 · 有色金属 · 无预案</div></div>
+        <div class="px">28.96</div>
+        <div class="ch down">-4.67%</div>
+      </div>
+      <div class="item">
+        <div><div class="nm"><span class="tierdot t1"></span>中国船舶</div><div class="sub">方案跟踪 · 预案未触发</div></div>
+        <div class="px">38.20</div>
+        <div class="ch up">+1.42%</div>
+      </div>
+      <div class="item">
+        <div><div class="nm"><span class="tierdot t2"></span>紫金矿业</div><div class="sub">观察 · 随板块回落</div></div>
+        <div class="px">17.06</div>
+        <div class="ch down">-2.18%</div>
+      </div>
+      <div class="item">
+        <div><div class="nm"><span class="tierdot t3"></span>510300 ETF</div><div class="sub">非跟踪持仓 · 计入上限</div></div>
+        <div class="px">4.02</div>
+        <div class="ch down">-1.31%</div>
+      </div>
+      <div style="padding:14px 16px;font-size:11.5px;color:#5d697a;line-height:1.7">
+        优先级：<span class="tierdot t1"></span>方案跟踪　<span class="tierdot t2"></span>观察　<span class="tierdot t3"></span>非跟踪持仓<br>
+        中国船舶 / 紫金矿业 / 510300 为示意数据。
+      </div>
+    </aside>
+
+    <main class="detail">
+      <div class="dhead">
+        <h2>江西铜业</h2>
+        <span class="code">600362.SH · 有色金属</span>
+        <span class="price">28.96</span>
+        <span class="chg down">-4.67%</span>
+      </div>
+
+      <div class="verdictbox">
+        <b>今日结论：没有结论可言 —— 这只票目前不在任何计划的管理之下。</b><br>
+        60 日 -38.2%、20 日波动率 39.5%（沪深 300 为 18.9%），今天的 -4.67% 属于下行趋势中的常规波动，
+        20 日相对大盘落后 8.95pp，但相对有色金属仍领先 1.38pp。
+        问题不在今天这一跌，在于<b>没有研究档案、没有已准入策略、没有预案</b>，所以没有任何一条线能判断这次下跌是否越界。
+      </div>
+
+      <div class="grid2">
+        <div class="pane">
+          <h3>区间收益</h3>
+          <div class="bars">
+            <div class="bar"><span class="lab">5 日</span><div class="track"><div class="fill" style="right:50%;width:3.5%;background:#2fbf71"></div></div><span class="val down">-2.69%</span></div>
+            <div class="bar"><span class="lab">20 日</span><div class="track"><div class="fill" style="right:50%;width:13.3%;background:#2fbf71"></div></div><span class="val down">-10.15%</span></div>
+            <div class="bar"><span class="lab">60 日</span><div class="track"><div class="fill" style="right:50%;width:50%;background:#2fbf71"></div></div><span class="val down">-38.23%</span></div>
+            <div class="bar"><span class="lab">大盘 20 日</span><div class="track"><div class="fill" style="right:50%;width:1.6%;background:#4a5568"></div></div><span class="val" style="color:#8a95a6">-1.20%</span></div>
+            <div class="bar"><span class="lab">行业 20 日</span><div class="track"><div class="fill" style="right:50%;width:15.1%;background:#4a5568"></div></div><span class="val" style="color:#8a95a6">-11.53%</span></div>
+          </div>
+          <div class="demo" style="margin-top:12px">条形长度按相对幅度归一，非绝对刻度</div>
+        </div>
+
+        <div class="pane">
+          <h3>相对强弱 · 20 日</h3>
+          <div class="bars">
+            <div class="bar"><span class="lab">对大盘</span><div class="track"><div class="fill" style="right:50%;width:26.9%;background:#2fbf71"></div></div><span class="val down">-8.95pp</span></div>
+            <div class="bar"><span class="lab">对行业</span><div class="track"><div class="fill" style="left:50%;width:4.1%;background:#f2555a"></div></div><span class="val up">+1.38pp</span></div>
+          </div>
+          <h3 style="margin-top:18px">波动与风险</h3>
+          <div class="kv">
+            <span class="k">20 日波动率</span><span class="v">39.52%</span>
+            <span class="k">大盘 20 日波动率</span><span class="v">18.90%</span>
+            <span class="k">60 日最大回撤</span><span class="v">44.24%</span>
+            <span class="k">趋势状态</span><span class="v">下行</span>
+          </div>
+        </div>
+
+        <div class="pane">
+          <h3>策略与预案</h3>
+          <div class="kv">
+            <span class="k">适用预案</span><span class="v" style="color:#f2555a">无</span>
+            <span class="k">入场条件</span><span class="v" style="color:#6b7788">—</span>
+            <span class="k">止损 / 止盈</span><span class="v" style="color:#6b7788">—</span>
+            <span class="k">止损距今日常波动</span><span class="v" style="color:#6b7788">—</span>
+            <span class="k">已登记策略</span><span class="v">1 个 · 0 个已准入</span>
+            <span class="k">历史 / 前向履历</span><span class="v" style="color:#6b7788">无准入，无履历</span>
+          </div>
+          <div class="chips">
+            <span class="chip bad">无预案</span>
+            <span class="chip bad">无研究档案</span>
+            <span class="chip warn">基本面门禁未知</span>
+            <span class="chip warn">投资逻辑未知</span>
+          </div>
+        </div>
+
+        <div class="pane">
+          <h3>今天为什么动</h3>
+          <div class="kv">
+            <span class="k">行业当日</span><span class="v down">有色金属 -2.5%</span>
+            <span class="k">个股 vs 行业</span><span class="v down">-2.17pp</span>
+            <span class="k">放量</span><span class="v">待核对</span>
+            <span class="k">公告</span><span class="v" style="color:#6b7788">今日无新增</span>
+            <span class="k">异常波动</span><span class="v">未触发阈值</span>
+          </div>
+          <div class="demo" style="margin-top:12px">行业当日涨跌与放量判断为示意；相对强弱与区间收益为真实数据</div>
+        </div>
+      </div>
+
+      <div class="acts">
+        <button class="pri">发起初研</button>
+        <button>预览可关联的预案</button>
+        <button>加入方案跟踪</button>
+        <button>记录成交</button>
+      </div>
+    </main>
+  </div>
+</div>
+
+<!-- ============================== C · 决策卡式 ============================== -->
+<div id="C" class="variant v-c" hidden>
+  <div class="wrap">
+    <div class="top"><b>Roll · 盘后复盘</b><span>2026-12-04 收盘 · 真实数据</span></div>
+
+    <p class="ask">今天冷还是热</p>
+    <div class="thermo">
+      <div class="th-row">
+        <span class="who">市场</span>
+        <div class="scale"><span class="mark" style="left:30%"></span></div>
+        <span class="read down">偏弱</span>
+      </div>
+      <div class="th-note">沪深 300 -1.33%，20 日 -1.2%，60 日 -12.0%，趋势下行。情绪与 ETF 资金流今日未取得。</div>
+      <div class="th-row">
+        <span class="who">我的票</span>
+        <div class="scale"><span class="mark" style="left:14%"></span></div>
+        <span class="read down">更弱</span>
+      </div>
+      <div class="th-note">4 只在跟踪，平均 -1.69%；江西铜业 -4.67% 拖累最大，20 日跑输大盘 8.95pp。</div>
+    </div>
+
+    <p class="ask">我的票今天怎么了</p>
+    <div class="cards">
+      <div class="c pri">
+        <div class="c-head">
+          <span class="nm">江西铜业</span>
+          <span class="tier t2">观察</span>
+          <span class="px">28.96</span>
+          <span class="chg down">-4.67%</span>
+        </div>
+        <div class="lines">
+          <div class="line"><span class="k">交易策略</span><span class="v bad">没有 · 1 个策略未准入</span></div>
+          <div class="line"><span class="k">当前价位</span><span class="v">60 日 <b class="down">-38.2%</b>，20 日 -10.2%，趋势下行</span></div>
+          <div class="line"><span class="k">符合计划吗</span><span class="v bad">无计划可比</span></div>
+          <div class="line"><span class="k">异常波动</span><span class="v">未触发。20 日波动率 39.5%，是大盘的两倍，属该股常态</span></div>
+          <div class="line"><span class="k">相对强弱</span><span class="v">20 日跑输大盘 8.95pp，跑赢有色 1.38pp</span></div>
+          <div class="line"><span class="k">研究结论</span><span class="v na">无研究档案</span></div>
+        </div>
+        <div class="c-foot">
+          <button>发起初研</button><button>预览可关联预案</button><button>标记已看</button>
+        </div>
+      </div>
+
+      <div class="c">
+        <div class="c-head">
+          <span class="nm">中国船舶</span>
+          <span class="tier">方案跟踪</span>
+          <span class="px">38.20</span>
+          <span class="chg up">+1.42%</span>
+        </div>
+        <div class="lines">
+          <div class="line"><span class="k">交易策略</span><span class="v">放量突破 20 日均线且换手率 &gt; 3%</span></div>
+          <div class="line"><span class="k">当前价位</span><span class="v">在止损线之上 4.1%，20 日 +3.2%</span></div>
+          <div class="line"><span class="k">符合计划吗</span><span class="v ok">符合 · 今日未触发入场条件</span></div>
+          <div class="line"><span class="k">异常波动</span><span class="v">无</span></div>
+        </div>
+        <div class="c-foot">
+          <button>记录成交</button><button>查看预案条款</button><button>标记已看</button>
+          <span class="demo">示意数据</span>
+        </div>
+      </div>
+
+      <div class="c">
+        <div class="c-head">
+          <span class="nm">紫金矿业</span>
+          <span class="tier t2">观察</span>
+          <span class="px">17.06</span>
+          <span class="chg down">-2.18%</span>
+        </div>
+        <div class="lines">
+          <div class="line"><span class="k">交易策略</span><span class="v na">没有 · 尚在观察</span></div>
+          <div class="line"><span class="k">符合计划吗</span><span class="v">无计划可比</span></div>
+          <div class="line"><span class="k">异常波动</span><span class="v">无 · 与有色板块同步回落</span></div>
+        </div>
+        <div class="c-foot"><button>发起初研</button><button>标记已看</button><span class="demo">示意数据</span></div>
+      </div>
+
+      <div class="c">
+        <div class="c-head">
+          <span class="nm">510300 沪深 300ETF</span>
+          <span class="tier t3">非跟踪持仓</span>
+          <span class="px">4.02</span>
+          <span class="chg down">-1.31%</span>
+        </div>
+        <div class="lines">
+          <div class="line"><span class="k">交易策略</span><span class="v na">无预案约束，可自主买卖</span></div>
+          <div class="line"><span class="k">异常波动</span><span class="v">无 · 跟随指数</span></div>
+        </div>
+        <div class="c-foot"><button>记录成交</button><span class="demo">示意数据</span></div>
+      </div>
+    </div>
+
+    <p class="ask">明天要不要动</p>
+    <div class="decide">
+      <h3>今天都不动。</h3>
+      <p>江西铜业跌 4.67%，但没有预案、没有研究档案，所以无从判断是否越界 —— 先补研究，再谈动作。中国船舶的入场条件今日未触发。账户尚未建立基线，明日计划与资金预留都还无法生成。</p>
+      <div class="opts">
+        <button class="main">确认：今天都不动</button>
+        <button>先给江西铜业发起初研</button>
+        <button>录入账户基线</button>
+      </div>
+    </div>
+
+    <details class="more">
+      <summary>展开全部依据（市场 · 账户 · 原文口径）</summary>
+      <div class="raw">
+        <div><b>市场</b>　沪深 300 收 4005.79，-1.33%；5 日 -1.41%，20 日 -1.20%，60 日 -12.01%；20 日波动率 18.90%；60 日最大回撤 14.79%；趋势下行。情绪与宽基 ETF 资金流今日未取得。</div>
+        <div><b>江西铜业</b>　收 28.96，-4.67%；5 日 -2.69%，20 日 -10.15%，60 日 -38.23%；20 日波动率 39.52%；60 日最大回撤 44.24%；相对沪深 300（20 日）-8.95pp，相对有色金属 +1.38pp；研究档案缺失，基本面门禁未知，投资逻辑未知；策略 1 个、0 个已准入；无预案。</div>
+        <div><b>账户</b>　账本 real 未建立基线，可用现金、总净值、仓位均未确认，本次可分配额度暂缓计算。持仓风险与退出处置、在途未决委托均为零。</div>
+        <div><b>待办</b>　江西铜业 · 待初始化账户。</div>
+      </div>
+    </details>
+  </div>
+</div>
+
+<div class="switcher" id="sw">
+  <button id="prev" aria-label="上一个">‹</button>
+  <span class="label" id="lbl"></span>
+  <button id="next" aria-label="下一个">›</button>
+</div>
+
+<script>
+const VARIANTS = [
+  { key: "A", name: "早报式 · 结论先行报纸排版" },
+  { key: "B", name: "终端式 · 深色高密度列表+详情" },
+  { key: "C", name: "决策卡式 · 极简只答三问" },
+];
+const q = new URLSearchParams(location.search);
+let cur = Math.max(0, VARIANTS.findIndex(v => v.key === (q.get("variant") || "A")));
+
+function apply() {
+  VARIANTS.forEach((v, i) => { document.getElementById(v.key).hidden = i !== cur; });
+  const v = VARIANTS[cur];
+  document.getElementById("lbl").innerHTML = v.key + '<i>' + v.name + '</i>';
+  q.set("variant", v.key);
+  history.replaceState(null, "", "?" + q.toString());
+}
+function step(d) { cur = (cur + d + VARIANTS.length) % VARIANTS.length; apply(); }
+
+document.getElementById("prev").onclick = () => step(-1);
+document.getElementById("next").onclick = () => step(1);
+addEventListener("keydown", e => {
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  const t = e.target;
+  if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+  step(e.key === "ArrowLeft" ? -1 : 1);
+});
+apply();
+if (q.get("debug")) {
+  const probe = () => {
+    const v = document.getElementById(VARIANTS[cur].key);
+    const wide = [];
+    v.querySelectorAll("*").forEach(n => {
+      const r = n.getBoundingClientRect();
+      if (r.right > innerWidth + 1) wide.push((n.className || n.tagName) + " right=" + Math.round(r.right) + " w=" + Math.round(r.width));
+    });
+    document.title = "VW=" + innerWidth + " SW=" + document.documentElement.scrollWidth +
+      " | " + (wide.slice(0, 8).join(" ;; ") || "none");
+  };
+  addEventListener("load", probe);
+  setTimeout(probe, 300);
+}
+</script>
+</body>
+</html>

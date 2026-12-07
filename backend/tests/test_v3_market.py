@@ -75,6 +75,9 @@ def test_fuyao_sync_replays_raw_market_fields_and_open_projection(tmp_path, monk
 
     def fuyao(request):
         calls.append(request.url.path)
+        if request.url.host == 'push2his.eastmoney.com':
+            return httpx.Response(200, json={'rc': 0, 'data': {'code': '600362', 'market': 1, 'klines': [
+                '2025-07-21,1,1,1,1,1,1,1,1,1,0', '2025-07-22,1,1,1,1,1,1,1,1,1,2.15']}})
         if request.url.path.endswith('/adjustment-factors'):
             return httpx.Response(200, json={'code': 0, 'data': {'item': [
                 {'ticker': '600362', 'ex_date_ms': last, 'dividend_per_share': 0.70,
@@ -91,8 +94,8 @@ def test_fuyao_sync_replays_raw_market_fields_and_open_projection(tmp_path, monk
 
     monkeypatch.setenv('ROLL_ENV', 'test')
     monkeypatch.setenv('FUYAO_API_KEY', 'fixture')
-    client = httpx.Client(transport=httpx.MockTransport(fuyao))
-    monkeypatch.setattr(httpx, 'Client', lambda: client)
+    client_type = httpx.Client
+    monkeypatch.setattr(httpx, 'Client', lambda: client_type(transport=httpx.MockTransport(fuyao)))
 
     scope = ('600362.SH', '--start', '2025-07-21', '--end', '2025-07-22')
     synced = command(tmp_path, 'sync', *scope)
@@ -100,7 +103,8 @@ def test_fuyao_sync_replays_raw_market_fields_and_open_projection(tmp_path, monk
     assert synced['coverage'][0]['gap_dates'] == []
     assert synced['failures'] == []
     assert command(tmp_path, 'sync', *scope)['appended'] == 0
-    assert len(calls) == 2
+    assert len(calls) == 3
+    assert synced['coverage'][0]['fields']['turnover_rate'] == {'non_null': 2, 'eligible': 2}
 
     cutoff = '2025-07-22T09:30:00+08:00'
     snapshot = synced['snapshot']['snapshot_id']
@@ -194,6 +198,9 @@ def test_fuyao_no_events_uses_the_previous_close_as_reference(tmp_path, monkeypa
     local = timezone(timedelta(hours=8))
 
     def provider(request):
+        if request.url.host == 'push2his.eastmoney.com':
+            return httpx.Response(200, json={'rc': 0, 'data': {'code': '600362', 'market': 1,
+                'klines': ['2025-07-24,1,1,1,1,1,1,1,1,1,2.15']}})
         if request.url.path.endswith('/adjustment-factors'):
             return httpx.Response(200, json={'code': 3002, 'msg': 'No adjustment events'})
         rows = [

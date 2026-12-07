@@ -115,7 +115,7 @@ def ensure_series_ready(data_dir, dependencies, request, provider, *, completion
         selected = read_snapshot(data_dir, _selection(data_dir, request, scope),
                                  series="industry_membership")["observations"]
         quote_scope = next(w for w in scope if w["series"] == "daily_bar" and w["symbol"] == request["target_id"])
-        codes = {r["payload"]["index_symbol"] for r in selected if r["payload"].get("level") != 1 and r["payload"].get("index_symbol")
+        codes = {r["payload"]["index_symbol"] for r in selected if r["payload"].get("index_symbol")
                  and (r["payload"].get("effective_end") or str(end)) >= quote_scope["start"]}
         sector_deps = []
         for code in sorted(codes):
@@ -162,8 +162,7 @@ def ensure_series_ready(data_dir, dependencies, request, provider, *, completion
         supplied = {row["period_date"] for row in selected if row["series"] == "market:etf_flow"}
         selected.extend(native_flows(data_dir, snapshot, members, flow_scope, supplied))
     if request["target_type"] == "stock":
-        selected = [r for r in selected if (r["series"] != "daily_bar" or raw_price_basis(r))
-                    and (r["series"] != "industry_membership" or r["value"].get("level") != 1)]
+        selected = [r for r in selected if r["series"] != "daily_bar" or raw_price_basis(r)]
     if request["target_type"] == "industry":
         selected = [r for r in selected if r["series"] != "industry_membership"
                     or r["value"].get("index_symbol") == request["target_id"]]
@@ -258,6 +257,13 @@ def _observation_records(observations, target_id, names):
     return records
 
 
+def public_value(payload):
+    if "scenario_value" in payload:
+        return payload["scenario_value"]
+    return {k: v for k, v in payload.items() if k not in (
+        "basis_version", "disclosed_at", "approved_window", "content_hash", "version_hash", "scenario_unit")}
+
+
 def _public_rows(view, names, material_series):
     selected = []
     materials = []
@@ -271,8 +277,7 @@ def _public_rows(view, names, material_series):
             continue
         selected.append(dict(seq=row["seq"], symbol=row["symbol"], id=f"obs-{row['seq']}", series=names[row["series"], row["symbol"]],
                              period_date=row["trade_date"], source=row["source"], locator=row["source_ref"],
-                             value=payload.get("scenario_value", {k: v for k, v in payload.items()
-                                       if k not in ("basis_version", "disclosed_at", "approved_window", "content_hash", "version_hash", "scenario_unit")}), unit=payload.get("scenario_unit", row["unit"]),
+                             value=public_value(payload), unit=payload.get("scenario_unit", row["unit"]),
                              basis_version=payload.get("basis_version", row["revision"] or "native"),
                              disclosed_at=payload.get("disclosed_at"), available_at=row["available_at"],
                              content_hash=payload.get("content_hash"), approved_window=payload.get("approved_window"), available_evidence=row["available_evidence"],

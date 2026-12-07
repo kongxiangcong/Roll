@@ -1,0 +1,417 @@
+<!doctype html>
+<!--
+  PROTOTYPE · 研究与决策看板 · THROWAWAY · 不是生产代码
+  问题：把「研究 → 策略 → 决策与执行 → 复盘」做成一个看板应该长什么样？
+  用户定案：Roll 不做实时交易，交易状态由用户自己维护，所以**不设独立的「执行」段**，并入决策。
+  核心不是展示有多少功能，而是让用户一眼看出「流水线卡在哪一步、缺什么才能往下走」。
+  延续 Variant D 语言：白底、细边框、滑杆、缺口留空、无元数据（不显示版本号/回执/快照/执行器/时间戳）。
+  数据：2026-12-04 真实接口数据。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PROTOTYPE · 研究与决策看板</title>
+<style>
+:root {
+  --up:#d92d20; --down:#0e9f6e; --warn:#b97309;
+  --bg:#fff; --sub:#f7f8fa; --line:#e5e7eb; --line2:#eef0f3;
+  --ink:#16181d; --ink2:#5b616b; --ink3:#9aa0aa;
+  --r:8px;
+}
+*,*::before,*::after { box-sizing:border-box; }
+html,body { margin:0; }
+body { background:var(--bg); color:var(--ink); font:13px/1.5 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif; -webkit-font-smoothing:antialiased; }
+.up { color:var(--up); } .down { color:var(--down); }
+.num { font-family:"SF Mono",Consolas,Menlo,monospace; font-variant-numeric:tabular-nums; }
+.top { display:flex; align-items:center; gap:14px; padding:9px 16px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+.top h1 { font-size:15px; font-weight:700; letter-spacing:-.01em; margin:0; }
+.top .nav { display:flex; gap:2px; margin-left:4px; }
+.top .nav a { font-size:12.5px; color:var(--ink2); text-decoration:none; padding:4px 10px; border-radius:6px; }
+.top .nav a:hover { background:var(--line2); }
+.top .nav a.on { background:var(--ink); color:#fff; font-weight:600; }
+.top .sp { flex:1; }
+.top .who { font-size:11.5px; color:var(--ink3); }
+.top .who b { color:var(--ink2); font-weight:600; }
+
+/* 四段流水线 */
+.pipe { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); border-bottom:1px solid var(--line); }
+.step { padding:12px 14px 13px; border-right:1px solid var(--line2); cursor:pointer; position:relative; text-align:left; background:none; border-top:0; border-bottom:0; border-left:0; font:inherit; color:inherit; }
+.step:last-child { border-right:0; }
+.step:hover { background:var(--sub); }
+.step.on { background:var(--sub); }
+.step.on::after { content:""; position:absolute; left:0; right:0; bottom:-1px; height:2px; background:var(--ink); }
+.step .n { font-size:10.5px; color:var(--ink3); letter-spacing:.1em; font-weight:700; }
+.step .t { font-size:14px; font-weight:700; margin:2px 0 7px; }
+.step .badge { display:inline-block; font-size:11px; font-weight:600; padding:2px 7px; border-radius:99px; }
+.b-done { background:#e8f6f0; color:#0a6b4a; }
+.b-doing { background:#e8f0fe; color:#1a4fb4; }
+.b-block { background:#fdeceb; color:#b42318; }
+.b-idle { background:var(--sub); color:var(--ink3); }
+.step .say { font-size:11.5px; color:var(--ink2); margin-top:8px; line-height:1.55; }
+.step .blocker { font-size:11.5px; color:#b42318; margin-top:6px; line-height:1.5; }
+
+.verdict { margin:14px 18px 0; padding:11px 14px; background:var(--sub); border-left:3px solid #b42318; border-radius:0 var(--r) var(--r) 0; font-size:13px; line-height:1.65; }
+.verdict b { font-weight:700; }
+.verdict .next { display:block; margin-top:6px; color:var(--ink2); font-size:12px; }
+
+.pane[hidden] { display:none; }
+.wrap { padding:14px 18px 36px; display:grid; grid-template-columns:minmax(0,1.3fr) minmax(0,1fr); gap:14px; align-items:start; }
+.wrap > * { min-width:0; }
+.col { display:grid; gap:12px; align-content:start; }
+
+.card { border:1px solid var(--line); border-radius:var(--r); padding:11px 13px; }
+.card h3 { margin:0 0 9px; font-size:11px; font-weight:700; letter-spacing:.08em; color:var(--ink3); display:flex; justify-content:space-between; align-items:center; gap:8px; }
+.card h3 em { font-style:normal; font-weight:400; letter-spacing:0; }
+.two { display:grid; grid-template-columns:auto minmax(0,1fr); gap:6px 12px; font-size:12px; }
+.two .k { color:var(--ink3); }
+.two .v { text-align:right; font-weight:600; }
+.two .v.na { color:var(--ink3); font-weight:400; }
+.two .v.bad { color:#b42318; }
+.note { font-size:11.5px; color:var(--ink3); margin-top:9px; line-height:1.6; }
+.note b { color:var(--ink2); }
+.chips { display:flex; gap:5px; flex-wrap:wrap; margin-top:9px; }
+.chip { font-size:11px; padding:3px 7px; border-radius:5px; background:var(--sub); color:var(--ink2); }
+.chip.bad { background:#fdeceb; color:#b42318; }
+.chip.warn { background:#fdf3e0; color:#8a5a08; }
+.chip.ok { background:#e8f6f0; color:#0a6b4a; }
+.acts { display:flex; gap:6px; flex-wrap:wrap; margin-top:11px; }
+.acts button { font:600 12px/1 inherit; padding:7px 11px; border-radius:6px; border:1px solid var(--line); background:#fff; cursor:pointer; }
+.acts button:hover { border-color:var(--ink); }
+.acts button.pri { background:var(--ink); border-color:var(--ink); color:#fff; }
+
+.rule { font-size:12.5px; line-height:1.65; padding:9px 0; border-bottom:1px solid var(--line2); }
+.rule:last-child { border-bottom:0; }
+.rule .lbl { display:block; font-size:11px; color:var(--ink3); letter-spacing:.06em; margin-bottom:2px; }
+
+.task { padding:9px 0; border-bottom:1px solid var(--line2); display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:10px; align-items:baseline; font-size:12.5px; }
+.task:last-child { border-bottom:0; }
+.task .kind { font-size:10.5px; font-weight:700; padding:2px 6px; border-radius:4px; background:var(--sub); color:var(--ink2); white-space:nowrap; }
+.task .d { font-size:11px; color:var(--ink3); white-space:nowrap; }
+
+.hyp { padding:10px 0; border-bottom:1px solid var(--line2); }
+.hyp:last-child { border-bottom:0; }
+.hyp .q { font-weight:700; font-size:13px; margin-bottom:5px; }
+.hyp .row { display:grid; grid-template-columns:64px minmax(0,1fr); gap:8px; font-size:12px; padding:2px 0; }
+.hyp .row .k { color:var(--ink3); }
+
+.meter { height:8px; border-radius:99px; background:var(--sub); overflow:hidden; margin:8px 0 6px; }
+.meter i { display:block; height:100%; background:var(--ink); }
+.empty { padding:20px 14px; text-align:center; color:var(--ink3); font-size:12.5px; background:var(--sub); border-radius:var(--r); line-height:1.7; }
+.empty b { color:var(--ink2); display:block; margin-bottom:4px; }
+
+@media (max-width:1100px) {
+  .pipe { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .step { border-bottom:1px solid var(--line2); }
+  .wrap { grid-template-columns:minmax(0,1fr); }
+}
+@media (max-width:600px) {
+  .pipe { grid-template-columns:minmax(0,1fr); }
+}
+</style>
+</head>
+<body>
+
+<div class="top">
+  <h1>研究与决策</h1>
+  <nav class="nav">
+    <a href="variant-d.html">今日</a>
+    <a href="market.html">市场</a>
+    <a href="research-decision.html" class="on">研究与决策</a>
+  </nav>
+  <span class="sp"></span>
+  <span class="who">江西铜业 <span class="num">600362.SH</span> · 交易日 <b class="num">2026-12-04</b></span>
+</div>
+
+<div class="pipe" role="tablist">
+  <button class="step on" data-step="research" role="tab">
+    <div class="n">01</div><div class="t">研究</div>
+    <span class="badge b-doing">进行中</span>
+    <div class="say">初研已交付，1 份草稿待审阅，2 条投资假设在等证据。</div>
+  </button>
+  <button class="step" data-step="strategy" role="tab">
+    <div class="n">02</div><div class="t">策略</div>
+    <span class="badge b-block">阻塞</span>
+    <div class="say">1 个日频趋势策略已冻结，验收结论为证据不足。</div>
+    <div class="blocker">未获生产准入，不能用于真实交易决策</div>
+  </button>
+  <button class="step" data-step="decision" role="tab">
+    <div class="n">03</div><div class="t">决策与执行</div>
+    <span class="badge b-idle">未开始</span>
+    <div class="say">尚无明日交易计划；成交与委托由你自行录入。</div>
+    <div class="blocker">阻塞于账户无基线</div>
+  </button>
+  <button class="step" data-step="review" role="tab">
+    <div class="n">04</div><div class="t">复盘</div>
+    <span class="badge b-idle">未开始</span>
+    <div class="say">前向窗口 0 / 20 个连续盘后登记日。</div>
+    <div class="blocker">等待下一交易日</div>
+  </button>
+</div>
+
+<div class="verdict">
+  <b>这条流水线卡在两个地方：策略没通过验收，账户没有基线。</b>
+  研究这一段其实已经跑通了 —— 个股初研交付了结论、两条可证伪的投资假设都写清了要等什么证据。
+  但策略验收结论是「证据不足」且独立复核尚未执行，所以<b>它不能进入生产决策</b>；账户没建基线，所以决策和复盘都算不出可分配额度。
+  <span class="next">往下走需要：① 补策略验收所需的证据并执行独立复核　② 录入账户基线</span>
+</div>
+
+<!-- ============ 01 研究 ============ -->
+<section class="pane" id="pane-research">
+  <div class="wrap">
+    <div class="col">
+      <div class="card">
+        <h3>江西铜业 · 个股初研结论 <em>2026-12-04</em></h3>
+        <div class="two">
+          <span class="k">相对表现</span><span class="v num">五日 -2.69%</span>
+          <span class="k">对沪深 300 · 五日</span><span class="v num down">-1.28pp</span>
+          <span class="k">对行业 · 五日</span><span class="v na">覆盖不足</span>
+          <span class="k">窗口有效收盘</span><span class="v num">121 / 121 日</span>
+        </div>
+        <div class="note">结论只有一条：个股跑输大盘，但<b>对行业的对照算不出来</b>（申万行业归属核验证书过期）。补齐归属后这条对照才能成立。</div>
+      </div>
+
+      <div class="card">
+        <h3>投资假设 · 2 条均待证据</h3>
+        <div class="hyp">
+          <div class="q">自产矿是否受益铜价？</div>
+          <div class="row"><span class="k">预期信号</span><span>自产铜精矿分部毛利随铜价上升</span></div>
+          <div class="row"><span class="k">反证条件</span><span>分部毛利下降，或披露显示价格收益被成本抵消</span></div>
+          <div class="row"><span class="k">下次核对</span><span>下期公开财报的主营分部表与经营讨论</span></div>
+        </div>
+        <div class="hyp">
+          <div class="q">外购精矿冶炼毛利能否抵御 TC/RC 下行压力？</div>
+          <div class="row"><span class="k">预期信号</span><span>加工费下行时冶炼分部仍能保持毛利</span></div>
+          <div class="row"><span class="k">反证条件</span><span>加工费下降且冶炼利润受压</span></div>
+          <div class="row"><span class="k">下次核对</span><span>下期公开财报的主营分部表与经营讨论</span></div>
+        </div>
+        <div class="note">两条假设都是<b>可证伪命题</b>，写清了适用条件、预期信号、反证条件和下次核对事件 —— 只差证据。</div>
+      </div>
+
+      <div class="card">
+        <h3>研究缺口 <em>全部非阻断</em></h3>
+        <div class="two">
+          <span class="k">申万行业归属</span><span class="v na">核验证书过期</span>
+          <span class="k">申万行业指数</span><span class="v na">核验证书过期</span>
+          <span class="k">铜价 commodity:copper</span><span class="v na">未接入</span>
+          <span class="k">2026 年财报</span><span class="v na">未接入</span>
+        </div>
+        <div class="note">两条假设的证据都指向同一件事：<b>下期财报的主营分部表</b>。铜价序列是验证第一条假设的前提。</div>
+      </div>
+    </div>
+
+    <div class="col">
+      <div class="card">
+        <h3>待办 · 这条线现在等你</h3>
+        <div class="task"><span class="kind">草稿审阅</span><span>江西铜业「趋势」草稿 · 11-27 发起</span><span class="d">待审阅</span></div>
+        <div class="task"><span class="kind">发布</span><span>初研已交付但研究档案未发布</span><span class="d">可发布</span></div>
+        <div class="task"><span class="kind">补证</span><span>两条投资假设等待下期财报分部表</span><span class="d">等披露</span></div>
+        <div class="acts">
+          <button class="pri" type="button">审阅并发布草稿</button>
+          <button type="button">读初研全文</button>
+          <button type="button">发起深研</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>研究任务 <em>共 7 次</em></h3>
+        <div class="task"><span class="kind">个股</span><span>江西铜业 · 初次研究</span><span class="d num">12-04</span></div>
+        <div class="task"><span class="kind">市场</span><span>长期市场环境简报</span><span class="d num">12-04</span></div>
+        <div class="task"><span class="kind">市场</span><span>中期市场环境简报</span><span class="d num">11-30</span></div>
+        <div class="task"><span class="kind">市场</span><span>短期市场环境简报</span><span class="d num">12-04</span></div>
+        <div class="task"><span class="kind">市场</span><span>长期 / 中期 / 短期简报（上一轮）</span><span class="d num">12-02</span></div>
+        <div class="note">市场三层简报在首页展示；这里只列任务记录。研究档案与草稿按标的归集。</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 02 策略 ============ -->
+<section class="pane" id="pane-strategy" hidden>
+  <div class="wrap">
+    <div class="col">
+      <div class="card">
+        <h3>日频趋势策略 <em>江西铜业 · 已冻结</em></h3>
+        <div class="two">
+          <span class="k">参数</span><span class="v num">20 日 / 60 日均线</span>
+          <span class="k">方向</span><span class="v">只做多 · 日频</span>
+          <span class="k">适用标的</span><span class="v num">600362.SH</span>
+          <span class="k">裁决优先级</span><span class="v num">100</span>
+        </div>
+        <div style="margin-top:11px">
+          <div class="rule"><span class="lbl">入场条件</span>连续预热完成后，短均线严格高于长均线时，目标为共同风险预算允许的最大配置。</div>
+          <div class="rule"><span class="lbl">退出条件</span>短均线不高于长均线时目标为零。缺项、停牌或预热不足时无目标；已有持仓按账户风险规则处理。</div>
+          <div class="rule"><span class="lbl">信号时点</span>交易所当地 15:05 或实际盘后裁决时点。</div>
+          <div class="rule"><span class="lbl">执行时点</span>下一交易日开盘，使用原始开盘价及开盘可见的可执行性条件。未成交保留原因，下一次盘后独立裁决。</div>
+          <div class="rule"><span class="lbl">风险边界</span>不做空、不使用杠杆，服从共同账户现金、仓位、合规执行与其他已发布风险限制。</div>
+          <div class="rule"><span class="lbl">所需特征</span>原始收盘价、交易状态、公司行动调整因子中的实际每股股息和送转比例。用当日之前及当日生效且在信号截止时点可见的现金分派和送转股构建总回报指数，不使用未来复权因子。</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col">
+      <div class="card">
+        <h3>准入状态 <em>这是卡点</em></h3>
+        <div class="two">
+          <span class="k">生命周期</span><span class="v">已冻结</span>
+          <span class="k">验收窗口</span><span class="v num">2024-01-02 → 2026-11-25</span>
+          <span class="k">验收结论</span><span class="v bad">证据不足</span>
+          <span class="k">独立复核</span><span class="v na">尚未执行</span>
+          <span class="k">新的独立运行</span><span class="v na">不允许</span>
+          <span class="k">生产准入</span><span class="v bad">未获得</span>
+          <span class="k">可用于模拟</span><span class="v">可以</span>
+        </div>
+        <div class="chips">
+          <span class="chip bad">不能用于真实交易决策</span>
+          <span class="chip warn">独立复核待执行</span>
+        </div>
+        <div class="note">
+          验收窗口内跑过一轮实验，结论是<b>证据不足</b>。独立复核既没执行，也不允许新开独立运行 —— 所以这条策略停在这里。<br>
+          <b>要往下走需要：</b>先弄清验收缺的是哪一类证据，补齐后重开验收窗口，再由独立复核出结论。
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>当前是否触发退出条件</h3>
+        <div class="two">
+          <span class="k">趋势状态</span><span class="v down">下行</span>
+          <span class="k">20 日 / 60 日收益</span><span class="v num down">-10.15% / -38.23%</span>
+          <span class="k">20 日均线实际值</span><span class="v na">未读取</span>
+          <span class="k">60 日均线实际值</span><span class="v na">未读取</span>
+        </div>
+        <div class="note">
+          按退出条款「短均线不高于长均线时目标为零」，当前趋势下行、20 日跌幅远小于 60 日，<b>方向上指向目标为零</b>。
+          但这是从区间收益推断的，<b>不是实际均线读数</b> —— 需要读取 20/60 日均线值才能确认是否已触发退出条件。
+          而且即使触发，该策略<b>未获生产准入</b>，这个信号不能直接用于真实交易。
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 03 决策 ============ -->
+<section class="pane" id="pane-decision" hidden>
+  <div class="wrap">
+    <div class="col">
+      <div class="card">
+        <h3>明日交易计划</h3>
+        <div class="empty">
+          <b>尚无计划</b>
+          计划由「已发布研究 + 已准入策略 + 当日行情 + 账户约束」共同产生。<br>
+          现在这四项里：研究未发布、策略未准入、账户无基线 —— 三项都缺，所以生成不出计划。
+        </div>
+        <div class="acts"><button class="pri" type="button">录入账户基线</button><button type="button">看需要哪四项</button></div>
+      </div>
+      <div class="card">
+        <h3>机会比较</h3>
+        <div class="empty">
+          <b>无候选可比较</b>
+          两只及以上标的同日触发买入或加仓时才会进入比较视图。当前没有任何标的触发。
+        </div>
+      </div>
+    </div>
+    <div class="col">
+      <div class="card">
+        <h3>生成计划需要什么</h3>
+        <div class="two">
+          <span class="k">已发布研究档案</span><span class="v bad">缺 · 初研未发布</span>
+          <span class="k">已准入策略</span><span class="v bad">缺 · 验收证据不足</span>
+          <span class="k">当日行情</span><span class="v">有 · 12-04</span>
+          <span class="k">账户与风险预算</span><span class="v bad">缺 · 无基线</span>
+        </div>
+        <div class="note">四项缺三项。行情这一项是齐的，其余三项都要补。</div>
+      </div>
+      <div class="card">
+        <h3>资金账单</h3>
+        <div class="two">
+          <span class="k">可用现金</span><span class="v na">未确认</span>
+          <span class="k">有效现金预留</span><span class="v na">未确认</span>
+          <span class="k">已确认计划占用</span><span class="v num">0.00</span>
+          <span class="k">本次可分配额度</span><span class="v na">待账户确认</span>
+        </div>
+        <div class="note">可分配额度 = 可用现金 − 现金预留 − 未计入券商冻结的已确认计划与委托占用。</div>
+      </div>
+      <div class="card">
+        <h3>成交与委托<span class="sub">由你自行录入</span></h3>
+        <div class="two">
+          <span class="k">实际成交</span><span class="v na">无记录</span>
+          <span class="k">在途委托</span><span class="v na">无</span>
+          <span class="k">计划资金预留</span><span class="v num">0.00</span>
+          <span class="k">剩余预留</span><span class="v num">0.00</span>
+          <span class="k">待执行风险退出</span><span class="v num">0 项</span>
+        </div>
+        <div class="note">
+          Roll 不做实时交易，<b>成交与委托状态全部由你录入券商流水维护</b>，系统不连券商。
+          单日预留到目标交易日收盘自动释放；已报券商的余单继续按委托回报结算。<br>
+          <b>部分成交的录入要求：</b>必须明确剩余未成交部分是「已撤单结束（释放预算）」还是「仍有外部委托待成交（继续占资）」，
+          并区分该笔冻结款是否已反映在券商可用现金中 —— 同笔冻结不重复扣减。
+        </div>
+        <div class="acts"><button type="button">录入成交</button><button type="button">录入委托</button></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 04 复盘 ============ -->
+<section class="pane" id="pane-review" hidden>
+  <div class="wrap">
+    <div class="col">
+      <div class="card">
+        <h3>前向连续性验收</h3>
+        <div class="two">
+          <span class="k">要求连续登记日</span><span class="v num">20 个</span>
+          <span class="k">已连续登记</span><span class="v num">0 个</span>
+          <span class="k">交易日历覆盖至</span><span class="v num">2026-12-31</span>
+          <span class="k">日历覆盖完整</span><span class="v">是</span>
+          <span class="k">下一步</span><span class="v">等待下一交易日</span>
+        </div>
+        <div class="meter"><i style="width:0%"></i></div>
+        <div class="note">按交易所日历核对连续 20 个真实盘后登记日。首日登记前即可检查下一步。</div>
+      </div>
+      <div class="card">
+        <h3>盘后登记</h3>
+        <div class="empty">
+          <b>无法登记</b>
+          登记需要账户基线与已确认的买入版本。当前账户无基线，也没有可登记的候选。
+        </div>
+      </div>
+    </div>
+    <div class="col">
+      <div class="card">
+        <h3>复盘会回答什么</h3>
+        <div class="note" style="margin-top:0;font-size:12px;color:var(--ink2)">
+          · 昨天登记的方案，影子账户按自身规则结算后结果如何<br>
+          · 实际执行与原计划的偏差在哪，依据是否需要修订<br>
+          · 已触发的证伪条件关联到当时的研究档案<br>
+          · 连续 20 日齐备后冻结验收回执，再做策略的前向评估
+        </div>
+      </div>
+      <div class="card">
+        <h3>阻塞点</h3>
+        <div class="two">
+          <span class="k">账户基线</span><span class="v bad">缺</span>
+          <span class="k">可登记候选</span><span class="v bad">无</span>
+          <span class="k">交易日历</span><span class="v">已覆盖至年底</span>
+        </div>
+        <div class="note">日历这一项已经齐了 —— 缺的只是账户基线和可登记的方案。</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+document.querySelectorAll(".step").forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll(".step").forEach(b => b.classList.remove("on"));
+    btn.classList.add("on");
+    ["research", "strategy", "decision", "review"].forEach(k => {
+      document.getElementById("pane-" + k).hidden = k !== btn.dataset.step;
+    });
+  };
+});
+const want = new URLSearchParams(location.search).get("step");
+// 兼容旧的 ?step=execute —— 执行已并入决策
+document.querySelector(`.step[data-step="${want === "execute" ? "decision" : want}"]`)?.click();
+</script>
+</body>
+</html>

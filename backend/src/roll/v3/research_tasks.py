@@ -1,6 +1,7 @@
 """Freeze the public inputs to one offline research question and record each attempt."""
 import base64
 import json
+import os
 import time
 import sys
 import re
@@ -117,7 +118,7 @@ def read_receipt(data_dir, receipt):
                     # the child lock until every descendant has actually been reaped.
                     with attempt_lock(data_dir, receipt["attempt_id"], children=True, wait=True):
                         if re.fullmatch(r"attempt-[0-9a-f]{32}", receipt["attempt_id"]):
-                            if receipt.get("execution_sha256"):
+                            if receipt.get("execution_sha256") or (os.name == "nt" and receipt.get("executor") == "codex"):
                                 from roll.v3.research_harness import runtime_path
                                 runtime = runtime_path(data_dir, receipt["attempt_id"])
                             else:

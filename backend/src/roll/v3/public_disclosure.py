@@ -1,7 +1,8 @@
 """CNINFO announcements and positioned excerpts of their publicly readable reports."""
 from collections import defaultdict
 from datetime import datetime, time, timedelta
-from html import unescape
+from html import escape, unescape
+from io import BytesIO
 from html.parser import HTMLParser
 import re
 from urllib.parse import parse_qs, urljoin, urlsplit
@@ -299,6 +300,25 @@ def _readable_url(read, doc, listings, identities):
         return candidates.pop()
 
 
+def pdf_sections(response, url):
+    from pypdf import PdfReader
+    from pypdf.errors import PyPdfError
+
+    response.raise_for_status()
+    if not response.content.startswith(b"%PDF-"):
+        return []
+    try:
+        reader = PdfReader(BytesIO(response.content))
+        result = []
+        for page_number, page in enumerate(reader.pages, 1):
+            text = page.extract_text(extraction_mode="layout") or ""
+            if HEADINGS.search(text) or "主营业务分" in text:
+                result.extend(report_sections(escape(text), f"{url}#page={page_number}"))
+        return result
+    except (PyPdfError, ValueError, OSError) as error:
+        raise ValueError("巨潮 PDF 正文解析失败") from error
+
+
 def disclosures(client, request, symbol, *, clock, body):
     """Yield directory first so later failures preserve the announcement evidence."""
     catalog, failure = [], None
@@ -337,6 +357,16 @@ def disclosures(client, request, symbol, *, clock, body):
         period = REPORT.search(doc["title"])[2]
         if latest.setdefault(period, doc["period_date"]) != doc["period_date"]:
             continue
+        if urlsplit(doc["url"]).path.lower().endswith(".pdf") and "static.cninfo.com.cn" not in blocked:
+            try:
+                sections = pdf_sections(client.get(doc["url"]), doc["url"])
+            except (httpx.HTTPError, ValueError) as error:
+                if isinstance(error, httpx.HTTPStatusError) and error.response.status_code in (401, 403, 429):
+                    blocked["static.cninfo.com.cn"] = error
+                sections = []
+            if sections:
+                yield {**doc, "kind": "report", "sections": sections, "received_at": timestamp(clock())}
+                continue
         try:
             url = _readable_url(read, doc, listings, identities)
             sections = report_sections(read(url), url) if url else []
