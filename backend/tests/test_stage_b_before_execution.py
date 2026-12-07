@@ -92,7 +92,7 @@ def test_return_to_original_announcement_publish_verify_and_recheck(tmp_path, cl
             row.get_by_role("button", name="打开本次研究结果").click()
             row.get_by_role("button", name="据此起草/更新交易档案约束").click()
         def publish_source(row, version, gate):
-            row.get_by_label("版本", exact=True).fill(version)
+            row.get_by_label("草稿名称", exact=True).fill(version)
             row.get_by_label("基本面门禁", exact=True).select_option(gate)
             evidence = json.loads(row.get_by_label("引用材料", exact=True).input_value())
             notice = next(e for e in evidence if e.get("document_id") == "JC-2026-11")
@@ -110,7 +110,7 @@ def test_return_to_original_announcement_publish_verify_and_recheck(tmp_path, cl
             return dossier()
         clock[0] = "2026-11-27T17:03:00+08:00"
         open_source(hard_row)
-        expect(hard_row).to_contain_text("来源 " + result_id)
+        expect(hard_row.locator("[data-source-result]")).to_have_attribute("data-source-result", result_id)
         insufficient = publish_source(hard_row, "insufficient", "unknown")
         assert insufficient["source_result_id"] == result_id
         resolve.click()

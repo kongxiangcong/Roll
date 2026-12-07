@@ -7,7 +7,7 @@ import { attemptSubscription } from "./research-subscription.js";
 const hypothesisStates = { pending_evidence: "待披露核实", supported: "获得支持", weakened: "受到削弱", falsified: "已证伪" };
 const attemptStates = { cancelled: "已取消", failed: "执行失败", interrupted: "已中断", timed_out: "执行超时" };
 const gapReasons = { source_unconnected: "缺少可用来源", incomparable_basis: "口径不可比", not_yet_published: "尚待披露" };
-const percent = (value, unit = "%") => value == null ? "覆盖不足" : (100 * value).toFixed(2) + unit;
+const percent = (value, unit = "%") => value == null ? "未取得" : (100 * value).toFixed(2) + unit;
 const details = (title, ...content) => el("details", {}, el("summary", {}, title), ...content);
 
 function stockReadings(metrics) {
@@ -65,8 +65,7 @@ function hypothesisLedger(view, confirm) {
       el("button", { class: "btn btn-sm", type: "button", disabled: !view.closure_review.can_confirm, onclick: confirm }, "确认已读依据"),
     !receipt && !view.closure_review.can_confirm ? el("small", {}, "缺少已证伪假设的结案依据，请补入材料后重核") : null,
     details(`归档台账（${view.hypothesis_history.length}）`, el("ul", {}, view.hypothesis_history.map(r =>
-      el("li", {}, el("strong", {}, r.hypothesis.proposition), el("p", {}, (r.reason === "fulfilled" ? "已兑现" : "已证伪") +
-        " · " + r.confirmed_at), null)))));
+      el("li", {}, el("strong", {}, r.hypothesis.proposition), el("p", {}, (r.reason === "fulfilled" ? "已兑现" : "已证伪")), null)))));
 }
 
 export function stockCard(api, symbol, followupId, book = "real", onPublished) {

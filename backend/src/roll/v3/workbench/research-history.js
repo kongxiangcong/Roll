@@ -1,8 +1,5 @@
 import { el } from "./market-view.js";
 
-const details = (title, value) => el("details", {}, el("summary", {}, title),
-  el("pre", { class: "research-record" }, JSON.stringify(value, null, 2)));
-
 // Selection belongs to the mounted column. Refreshes update its choices while preserving the opened record.
 export function researchHistory(api, show, onSelect) {
   const select = el("select", { "aria-label": "历史版本", onchange: choose });
@@ -19,16 +16,20 @@ export function researchHistory(api, show, onSelect) {
     try {
       const result = await api("/api/research/results", { params: { result_id: id } });
       if (generation !== version || !root.isConnected) return;
-      panel.replaceChildren(el("p", {}, "历史版本 · " + result.delivered_at + " · " + result.purpose),
-        show(result), details("冻结公开输入", result.public_input), details("预计算读数", result.precomputed_metrics),
-        details("当版材料", result.public_input.materials), details("当时缺口", result.gaps),
-        details("实际回包", result.raw_reply));
+      panel.replaceChildren(el("p", {}, "研究所属期 · " + (result.basis_date || "未取得")), show(result),
+        el("button", {class:"btn btn-sm", type:"button", onclick:() => {
+          const url = URL.createObjectURL(new Blob([JSON.stringify(result,null,2)], {type:"application/json"}));
+          el("a", {href:url, download:"research-" + (result.basis_date || "record") + ".json"}).click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }}, "导出当时的完整研究记录"),
+        el("details", {}, el("summary", {}, "当时引用的材料"),
+          (result.public_input.materials || []).map(m => el("p", {}, [m.source,m.title,m.locator].filter(Boolean).join(" · ")))));
     } catch (err) { if (generation === version) panel.textContent = err.message; }
   }
   function update(history) {
     const id = select.value;
     select.replaceChildren(el("option", { value: "" }, "当前版本"), ...history.map(h =>
-      el("option", { value: h.result_id }, (h.basis_date || "依据不足") + " · " + h.delivered_at + " · " + h.result_id)));
+      el("option", { value: h.result_id }, (h.basis_date || "依据不足") + " · " + (h.headline || "研究结论"))));
     select.value = id;
     root.hidden = !history.length;
   }

@@ -82,6 +82,7 @@ def test_market_and_stock_answers_remain_on_their_own_pages(tmp_path):
         expect(answers).to_contain_text("index file#300")
         expect(answers).to_contain_text("2026-11-20")
         page.goto("http://roll.test/#market/etf")
+        page.get_by_text("市场研判与追问", exact=True).click()
         expect(answers).to_contain_text("本次核对了CN的行情")
 
         other = "000001.SZ"
@@ -159,10 +160,13 @@ def test_sync_and_both_market_entries_share_cancellable_work_and_restore_queued_
             assert started.wait(2)
             for route in ("overview", "market/etf"):
                 page.goto("http://roll.test/#" + route)
+                if route.startswith("market"):
+                    page.get_by_text("市场研判与追问", exact=True).click()
                 with page.expect_response(lambda r: r.url.endswith("/api/research/run")) as response:
                     action.click()
                 assert response.value.json()["layers"]["market_short"]["attempt_id"] == attempt
             page.reload()
+            page.get_by_text("市场研判与追问", exact=True).click()
             cancel = column.get_by_role("button", name="取消研究")
             expect(cancel).to_be_visible()
             expect(column).to_have_attribute("data-result-id", before)
@@ -221,7 +225,7 @@ def test_review_question_failure_and_frozen_retry_preserve_open_stock_card(tmp_p
     app = create_app(tmp_path, scenario_executor=execute, clock=lambda: seeded["as_of"])
     with workbench_browser(app) as (page, client):
         submit(client)
-        page.goto("http://roll.test/#decision")
+        page.goto("http://roll.test/#decision/" + STOCK + "/forward")
         page.locator("#book-select").select_option("m0a-example")
         card = page.get_by_role("region", name="个股研究结果")
         expect(card).to_have_attribute("data-book", "m0a-example")

@@ -311,7 +311,7 @@ def test_chromium_rechecks_only_after_review_and_replays_both_cash_and_risk_deci
         for state in ("weakened", "falsified", "pending_evidence"):
             expect(context).to_contain_text(state)
         expect(card.get_by_label("投资逻辑状态", exact=True)).to_have_value("broken")
-        card.get_by_label("版本", exact=True).fill(COPPER + "-2")
+        card.get_by_label("草稿名称", exact=True).fill(COPPER + "-2")
         card.get_by_label("总股数上限").fill("200")
         button(card, "保存草稿").click()
         expect(card).to_contain_text("草稿已保存")
@@ -337,13 +337,14 @@ def test_chromium_rechecks_only_after_review_and_replays_both_cash_and_risk_deci
         assert revised["dossier_version"] == reviewed["dossier"]["version"]
         assert bank["quantity"] == 300 and Decimal(bank["comparison"]["drawdown"]["remaining"]) == 800
         assert Decimal(bank["comparison"]["account"]["initial_cash"]) == 40000
-        receipt = page.get_by_role("region", name="已落账修订").filter(has_text=revised["plan_id"])
+        receipt = page.locator(f'[aria-label="已落账修订"][data-plan-id="{revised["plan_id"]}"]')
         for label, values in (("股数", ["300", "100"]), ("新增止损损失（元）", ["300", "0"])):
             cells = receipt.get_by_role("row").filter(has=page.get_by_role("rowheader", name=label, exact=True))
             assert [Decimal(x) for x in cells.get_by_role("cell").all_text_contents()] == list(map(Decimal, values))
-        for label in (first_result, updated, old["plan_id"], "研究发布后重核", receipts["subjective"]["version"],
-                      revised["account_snapshot_id"], revised["snapshot_id"]):
-            expect(receipt).to_contain_text(label)
+        expect(receipt).to_have_attribute("data-previous-plan", old["plan_id"])
+        expect(receipt).to_contain_text("研究发布后重核")
+        assert revised["revision_comparison"]["current"]["source_result_id"] == updated
+        assert old["revision_comparison"]["current"]["source_result_id"] == first_result
         disabled.append(True)
         for plan, label in ((old, "复算前版"), (revised, "复算本版")):
             result = click_receipt(page, button(receipt, label), "/replay")

@@ -35,8 +35,8 @@ export function trackingControls({ api, watchlist, book, simulated = false, symb
   }
 
   return el("section", { class: "stack", "aria-label": "本票规则策略资格" },
-    tracked && stock.strategy_version ? el("strong", {}, "已关联规则策略") : null,
-    ...strategies.map(item => el("p", {}, `${item.strategy.name || "规则策略"} · ${item.production_eligible ? "本票已准入" : item.simulation_eligible ? "本票未准入，仅供模拟" : "本票不可用"} · ${item.status}`)),
+    tracked && stock.strategy_version ? el("strong", {"data-associated":stock.strategy_version}, "已关联规则策略") : null,
+    ...strategies.map(item => el("p", {"data-strategy":item.strategy.version}, `${item.strategy.name || "规则策略"} · ${item.production_eligible ? "本票已准入" : item.simulation_eligible ? "本票未准入，仅供模拟" : "本票不可用"} · ${item.status}`)),
     !strategies.length ? el("p", {}, "本票尚无已冻结的规则策略") : null,
     !tracked && eligible.length ? el("label", {}, "关联规则策略版本", choose) : null,
     tracked || eligible.length ? el("button", { type: "button", class: "btn btn-sm",

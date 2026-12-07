@@ -40,7 +40,7 @@ def test_revision_and_offline_history_in_one_market_column(tmp_path):
         assert original["gaps"] and original["parent_result_id"] is None
         mid = page.locator('[data-scenario="market_mid"]')
         mid.get_by_label("历史版本").select_option(first)
-        expect(mid.get_by_text("冻结公开输入", exact=True)).to_be_visible()
+        expect(mid.get_by_role("button", name="导出当时的完整研究记录")).to_be_visible()
         now[0] = "2024-12-09T20:00:00+08:00"
         rows[:] = [dict(rows[11], value=9, received_at=now[0], available_at=now[0],
                         disclosed_at=now[0], locator="社融统计表勘误")]
@@ -59,6 +59,7 @@ def test_revision_and_offline_history_in_one_market_column(tmp_path):
         count = len(requests)
         mid.get_by_label("历史版本").select_option("")
         expect(mid).to_contain_text("9%")
+        mid.get_by_text("看全文", exact=True).click()
         mid.get_by_text("相对上版变化").click()
         expect(mid).to_contain_text("2024-12-01 修订 8 → 9")
         expect(mid).to_contain_text("连续可比 12 月")
@@ -66,10 +67,13 @@ def test_revision_and_offline_history_in_one_market_column(tmp_path):
         assert {h["result_id"] for h in before["history"] if h["scenario_id"] == "market_mid"} == {
             first, before["layers"]["market_mid"]["current"]["result_id"]}
         mid.get_by_label("历史版本").select_option(first)
-        mid.get_by_text("冻结公开输入", exact=True).click()
-        expect(mid.locator(".research-replay details[open]")).to_contain_text("2024-12-01")
-        mid.get_by_text("实际回包", exact=True).click()
-        expect(mid.locator(".research-replay details[open]").last).to_contain_text("中期市场环境简报")
+        with page.expect_download() as download:
+            mid.get_by_role("button", name="导出当时的完整研究记录").click()
+        from pathlib import Path
+        import json
+        exported = json.loads(Path(download.value.path()).read_text(encoding="utf-8"))
+        assert exported["public_input"] == original["public_input"]
+        assert exported["raw_reply"] == original["raw_reply"]
         assert replay() == original
         assert original["precomputed_metrics"]["series"][credit]["current"] == 8
         assert client.get("/api/research/results", params={"include_history": True}).json() == before

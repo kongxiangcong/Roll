@@ -48,7 +48,7 @@ function details(label, ...content) {
 function gapList(result) {
   return details("未取得 · " + result.gaps.length + " 项",
     el("ul", {}, result.gaps.map(gap => el("li", {}, el("strong", {}, gap.question + " · " + (reasons[gap.reason] || gap.reason)),
-      el("p", {}, (gap.blocking ? "阻断该项判断 · " : "补证 · ") + gap.required_evidence)))));
+      el("p", {}, (gap.blocking ? "阻断该项判断 · " :  "非阻断 · ") + gap.required_evidence)))));
 }
 
 function versionChange(result, previous) {
@@ -96,7 +96,7 @@ export function marketBrief(api) {
   const questions = followupPanel(api, refresh, err => showError(err));
   const action = researchAction(api, target, "生成 / 更新市场研判", refresh, showError);
   const root = el("section", { class: "market-brief stack", "aria-label": "市场环境简报" },
-    message, grid, details("跨周期依据与跟进", action.form, comparison, questions.root));
+    message, grid, el("div",{class:"actions"}, details("跨周期依据对照", comparison), action.form), questions.root);
   let request = 0;
 
   const cards = new Map();
@@ -129,7 +129,7 @@ export function marketBrief(api) {
           const node = columnView(scenario, layer, view.today);
           node.toggleAttribute("data-replay", Boolean(history.selected));
           node.append(...questions.controls(layer.attempts));
-          node.append(details("回看研判", history.root));
+          node.append(history.root);
           const old = cards.get(scenario)?.node;
           if (old) old.replaceWith(node);
           else grid.append(node);

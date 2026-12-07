@@ -30,7 +30,7 @@ const issueLabels = {
 function planList(plans, versionFor) {
   return el("ul", {}, plans.map(entry => {
     const plan = entry.real_plan || entry;
-    return el("li", {}, `${plan.symbol} · 正式 ${reasonLabel(plan.action)} ${plan.quantity} 股 · 影子版本 ${versionFor(entry) || "未指定"}`);
+    return el("li", {}, `${plan.symbol} · 正式 ${reasonLabel(plan.action)} ${plan.quantity} 股 · ${versionFor(entry) ? "已关联影子策略" : "未指定影子策略"}`);
   }));
 }
 
@@ -69,7 +69,7 @@ export function forwardPanel({ api, bookId, reviewMode, symbol, notify, refresh 
     const strategyAudit = el("div", { class: "stack" });
     const strategy = el("select", { "aria-label": "核查前向策略版本" }, el("option", { value: "" }, "选择策略版本"));
     for (const [index, code] of symbols.entries()) {
-      for (const item of options[index]) strategy.append(el("option", { value: item.strategy.version }, `${code} · ${item.strategy.version}`));
+      for (const item of options[index]) strategy.append(el("option", { value: item.strategy.version }, `${code} · ${item.strategy.name || "规则策略"}`));
     }
     strategy.addEventListener("change", async () => {
       const version = strategy.value;
@@ -79,7 +79,7 @@ export function forwardPanel({ api, bookId, reviewMode, symbol, notify, refresh 
         const { strategy_review: review } = await api("/api/forward-window", { params: { ...params, strategy_version: version } });
         if (strategy.value !== version) return;
         strategyAudit.replaceChildren(
-          el("p", {}, `${review.symbols.join("、")} · 登记于 ${review.frozen_at} · 独立历史验收 ${review.independent_run?.verdict || "待完成"}`),
+          el("p", {}, `${review.symbols.join("、")} · 登记于 ${review.frozen_at.slice(0,10)} · 独立历史验收 ${review.independent_run?.verdict || "待完成"}`),
           el("p", {}, review.status === "ready" ? "前向观察已完成" : "前向观察待补"),
           el("ul", {}, review.blocking_reasons.map(reason => el("li", {}, reason))),
           review.status === "ready" && review.signoff_id
@@ -90,8 +90,8 @@ export function forwardPanel({ api, bookId, reviewMode, symbol, notify, refresh 
     const holdings = new Map();
     for (const lot of account?.lots || []) holdings.set(lot.symbol, (holdings.get(lot.symbol) || 0) + lot.quantity);
     body.replaceChildren(
-      el("p", {}, `${bookId} · 截止 ${localTime.format(new Date(report.as_of))} · ${reviewMode === "live" ? "真实账本" : "模拟账本"}`),
-      account ? el("p", {}, `基线可见 · 现金 ${account.cash} 元 · 持仓 ${[...holdings].map(([code, shares]) => code + " " + shares + " 股").join("、") || "无"} · 风险预算 ${account.risk_budget?.budget_id || "未设置"}`,
+      el("p", {}, `${bookId} · ${reviewMode === "live" ? "真实账本" : "模拟账本"}`),
+      account ? el("p", {}, `基线可见 · 现金 ${account.cash} 元 · 持仓 ${[...holdings].map(([code, shares]) => code + " " + shares + " 股").join("、") || "无"} · 风险预算 ${account.risk_budget ? "已设置" : "未设置"}`,
         account.risk_budget ? el("a", { href: `#decision/${symbol}/budget` }, "查看预算") : null)
         : el("p", {}, `${report.account_issue}。用 roll account init --book-id ${bookId} 录入已核对的账户基线。`),
       el("p", {}, `观察清单 ${symbols.join("、")} · 连续登记 ${report.consecutive_live_sessions}/${report.required_sessions} 日`),
@@ -100,7 +100,7 @@ export function forwardPanel({ api, bookId, reviewMode, symbol, notify, refresh 
       report.missing_live_dates.length ? el("p", {}, "缺登记 " + report.missing_live_dates.join("、")) : null,
       report.blocking_issues.length ? el("div", {}, el("strong", {}, "到期阻断"), issueList(report, report.blocking_issues)) : null,
       report.pending_results.length ? el("div", {}, el("strong", {}, "未到期"), issueList(report, report.pending_results)) : null,
-      report.signoff_id ? el("p", {}, "已签收 " + report.signoff_id) : report.status === "ready"
+      report.signoff_id ? el("p", {}, "已签收") : report.status === "ready"
         ? el("code", {}, `roll forward-window signoff --book-id ${bookId} --start ${report.window.start} --end ${report.window.end}`) : null,
       report.window?.pending_target_session ? el("p", {}, "末笔待结 " + report.window.pending_target_session) : null,
       strategy, strategyAudit);
@@ -123,7 +123,7 @@ export function forwardPanel({ api, bookId, reviewMode, symbol, notify, refresh 
         const select = el("select", { "aria-label": `${code} 影子策略版本` },
           el("option", { value: "" }, "未指定候选"));
         for (const item of options[index].filter(item => item.simulation_eligible)) {
-          select.append(el("option", { value: item.strategy.version }, item.strategy.version));
+          select.append(el("option", { value: item.strategy.version }, item.strategy.name || "规则策略"));
         }
         const prior = reviews.findLast(row => row.mode === mode.value);
         select.value = report.tracking[code]?.strategy_version ||
@@ -196,7 +196,7 @@ export function openingEvidenceForm(api, review, symbol) {
       inputs.risk_warning = riskWarning.checked;
       const { observation, appended, opening_already_settled } = await api(`/api/reviews/${review.registration_id}/opening-evidence`,
         { method: "POST", body: { symbol, ...inputs } });
-      result.textContent = `${appended ? "已入库" : "已存在"} · ${observation.symbol} ${observation.trade_date} · ${observation.payload.trading_status} · 开盘 ${observation.payload.open ?? "—"} · 参考昨收 ${observation.payload.pre_close ?? "—"} · ${observation.source} · 接收 ${observation.received_at} · 可见 ${observation.available_at}` +
+      result.textContent = `${appended ? "已入库" : "已存在"} · ${observation.symbol} ${observation.trade_date} · ${observation.payload.trading_status} · 开盘 ${observation.payload.open ?? "—"} · 参考昨收 ${observation.payload.pre_close ?? "—"} · ${observation.source}` +
         (opening_already_settled ? "。已有开盘结算，本次仅补存原始行情。" : "");
     } catch (err) { result.textContent = err.message; }
     finally { submit.disabled = false; }

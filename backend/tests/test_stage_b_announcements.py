@@ -160,7 +160,7 @@ invalidation_triggers:
         expect(exit_button).to_be_enabled(timeout=3000)
         exit_button.click()
         expect(page.get_by_label("录入类型")).to_have_value("SELL")
-        plan_id = page.get_by_label("下单计划版本").input_value()
+        plan_id = page.get_by_label("下单时的计划").input_value()
         plan = client.get("/api/plans/" + plan_id).json()
         assert (plan["action"], plan["quantity"]) == ("SELL", 400)
         row = page.get_by_role("region", name="新增存货减值已核实？")
