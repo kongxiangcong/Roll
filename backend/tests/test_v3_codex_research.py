@@ -100,7 +100,7 @@ print("synthetic-probe-key", file=sys.stderr)
     assert receipt["exit_code"] == 0
     assert receipt["cli_version"] == ("codex-cli 0.173.0-alpha.4.1" if os.name == "nt" else "codex-cli 0.172.0")
     assert receipt["draft_version"] is None
-    log = (tmp_path / receipt["log_ref"]).read_text()
+    log = (tmp_path / receipt["log_ref"]).read_text(encoding="utf-8")
     assert "synthetic-probe-key" not in log and "synthetic-probe-key" not in str(receipt)
 
 
@@ -184,7 +184,7 @@ def test_unsuccessful_attempt_has_classified_log_and_no_draft(tmp_path, snapshot
     assert receipt["status"] == "failed" and receipt["draft_version"] is None
     assert (receipt["failure_kind"], receipt["exit_code"]) == (kind, exit_code)
     assert task_cli(tmp_path, "attempt", receipt["attempt_id"]) == receipt
-    log = (tmp_path / receipt["log_ref"]).read_text()
+    log = (tmp_path / receipt["log_ref"]).read_text(encoding="utf-8")
     assert kind in log and "synthetic-probe-key" not in log
 
 
@@ -194,7 +194,7 @@ Path(sys.argv[sys.argv.index("--output-last-message")+1]).write_text(json.dumps(
 """)
     receipt = start(tmp_path, snapshot, "--executor", "codex", "--basis", "stock-close", "--question", "核对收盘价")
     assert receipt["status"] == "draft_ready", receipt
-    public = json.loads((tmp_path / receipt["input_ref"]).read_text())
+    public = json.loads((tmp_path / receipt["input_ref"]).read_text(encoding="utf-8"))
     row, = public["market_observations"]
     assert row["trade_date"] == "2025-07-21" and row["payload"]["close"] == "21.5"
     assert f"seq={row['seq']}" in public["evidence"][0]["locator"]
