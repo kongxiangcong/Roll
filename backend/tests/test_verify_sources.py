@@ -201,6 +201,8 @@ def test_stock_recheck_consumes_newly_readable_material_then_reuses_result(tmp_p
             return httpx.Response(200, json={"hasMore": False, "announcements": [
                 dict(secCode="600362", announcementId="jc", announcementTitle="2026年第三季度报告",
                      announcementTime=int(instant("2026-11-25").timestamp()*1000), adjunctUrl="jc.html?access_token=temporary-download-credential")]})
+        if path == "/api/qt/stock/kline/get":
+            return httpx.Response(200, json={"rc": 0, "data": {"market": 1, "code": "600362", "klines": []}})
         assert path == "/jc.html"
         read.append(path)
         markup = "<table><tr><th>分产品</th><th>营业收入（万元）</th></tr><tr><td>自产精矿</td><td>123</td></tr></table>"

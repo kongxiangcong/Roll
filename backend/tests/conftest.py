@@ -8,6 +8,7 @@ import pytest
 @pytest.fixture(autouse=True)
 def offline_host(monkeypatch):
     monkeypatch.setenv("ROLL_ENV", "test")
+    monkeypatch.setenv("PYTHONUTF8", "1")
     original_lookup = socket.getaddrinfo
     original_connect = socket.socket.connect
     original_connect_ex = socket.socket.connect_ex

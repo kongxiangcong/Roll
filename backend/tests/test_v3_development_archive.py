@@ -27,7 +27,7 @@ def _archive_arguments(attempt, *, task_id=None, attempt_id=None, report_version
 
 
 def _reject(data_dir, *arguments):
-    result = subprocess.run(invocation(data_dir, *arguments), capture_output=True, text=True,
+    result = subprocess.run(invocation(data_dir, *arguments), capture_output=True, encoding="utf-8",
                             env=cli_environment(), timeout=45)
     assert result.returncode == 2, result
     return result.stderr

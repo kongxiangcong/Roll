@@ -35,7 +35,7 @@ def test_stock_question_persists_with_citations_and_leaves_canonical_chain_intac
         question, = read(client)["followups"]
         assert question["public_input"]["question"] == "有哪些读数？"
         assert question["result_id"] == answer and question["parent_result_id"] is None
-        assert question["payload"]["headline"] == "截至本期，只有收盘价可以核对。"
+        assert question["payload"]["headline"] == "离线模板 · 截至本期，只有收盘价可以核对。"
         cite = question["payload"]["findings"][0]["evidence_refs"][0]
         assert question["citations"][cite]["date"] == AS_OF[:10]
         assert contexts[0][0]["result_id"] == original

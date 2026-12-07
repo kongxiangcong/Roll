@@ -41,10 +41,13 @@ def test_stock_reader_can_decline_an_eligible_plan_preview(tmp_path, clock):
         preview = page.get_by_role("button", name="预览并关联方案跟踪")
         with page.expect_event("dialog", timeout=3500):
             preview.click(timeout=3500)
-        assert version in prompts[0]
+        selected = page.get_by_label("关联规则策略版本").locator("option:checked")
+        expect(selected).to_have_attribute("value", version)
+        assert selected.inner_text() in prompts[0]
         assert client.get("/api/watchlist").json()[0]["tracking_mode"] == "observe"
         page.remove_listener("dialog", decline)
         page.on("dialog", lambda dialog: dialog.accept())
         preview.click()
         expect(page.get_by_role("button", name="退回观察")).to_be_visible()
-        assert client.get("/api/watchlist").json()[0]["tracking_mode"] == "plan"
+        tracked = client.get("/api/watchlist").json()[0]
+        assert (tracked["tracking_mode"], tracked["strategy_version"]) == ("plan", version)

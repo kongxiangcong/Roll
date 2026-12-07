@@ -25,7 +25,7 @@ def invocation(data_dir, *arguments):
 
 
 def cli(data_dir, *arguments, payload=None):
-    process = subprocess.run(invocation(data_dir, *arguments), check=True, capture_output=True, text=True,
+    process = subprocess.run(invocation(data_dir, *arguments), check=True, capture_output=True, encoding="utf-8",
                              input=payload, env=cli_environment(), timeout=45)
     return json.loads(process.stdout)
 
@@ -65,13 +65,14 @@ def test_development_assistant_reads_a_persisted_receipt_once_and_returns_a_grou
     capture = tmp_path / "capture.json"
     receipt_command = invocation(tmp_path, "research", "task", "development-receipt")
     install_cli(tmp_path, monkeypatch, f"""
-import subprocess
+import os, subprocess
 raw = sys.stdin.read()
-attempt_id = Path.cwd().parent.name
+attempt_dir, = Path({str(tmp_path / "research-attempts")!r}).glob("attempt-*")
+attempt_id = attempt_dir.name
 attempt = subprocess.check_output({invocation(tmp_path, "research", "task", "attempt")!r} + [attempt_id],
-                                  env={{"PYTHONPATH": {_SOURCE!r}}})
+                                  env={{**os.environ, "PYTHONUTF8": "1", "PYTHONPATH": {_SOURCE!r}}})
 task_id = json.loads(attempt)["task_id"]
-frozen = json.loads(subprocess.check_output({receipt_command!r} + [task_id], env={{"PYTHONPATH": {_SOURCE!r}}}))
+frozen = json.loads(subprocess.check_output({receipt_command!r} + [task_id], env={{**os.environ, "PYTHONUTF8": "1", "PYTHONPATH": {_SOURCE!r}}}))
 assert frozen["receipt_id"] == json.loads(raw)["receipt_id"]
 with Path({str(capture)!r}).open("a") as stream:
     stream.write(raw + "\\n")
@@ -104,7 +105,7 @@ Path(sys.argv[sys.argv.index("--output-last-message")+1]).write_text(json.dumps(
         assert token not in captured
 
     publish = subprocess.run(invocation(tmp_path, "research", "publish", "600362.SH", report["version"],
-                                        "--reviewer", "测试研究者"), capture_output=True, text=True,
+                                        "--reviewer", "测试研究者"), capture_output=True, encoding="utf-8",
                              env=cli_environment(), timeout=15)
     assert publish.returncode == 2 and "无此研究草稿" in publish.stderr
     retry = cli(tmp_path, "research", "task", "retry", attempt["task_id"], "--executor", "offline")
@@ -216,7 +217,7 @@ Path(sys.argv[sys.argv.index("--output-last-message")+1]).write_text(json.dumps(
     install_cli(tmp_path, monkeypatch, read_prompt + action)
     start = invocation(tmp_path, "research", "task", "development", "--preset", PRESET, "--snapshot", snapshot,
                        "--executor", "codex", "--timeout", "2" if outcome == "timed_out" else "30")
-    with subprocess.Popen(start, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    with subprocess.Popen(start, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
                           env=cli_environment()) as process:
         if outcome == "cancelled":
             deadline = time.monotonic() + 15
@@ -264,6 +265,7 @@ def test_misconfigured_development_assistant_preserves_computation_for_retry(tmp
     assert retry["development_receipt_id"] == attempt["development_receipt_id"] == frozen["receipt_id"]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="ACP container cleanup requires the Linux supervisor")
 def test_configured_acp_delivers_the_same_development_contract(tmp_path, monkeypatch):
     snapshot = development_snapshot(tmp_path)
     (tmp_path / "research-harnesses.toml").write_text("""

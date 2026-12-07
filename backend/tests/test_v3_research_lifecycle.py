@@ -13,7 +13,7 @@ from test_v3_research_tasks import material_file, snapshot, start
 
 def cli(data_dir, *args, check=True, payload=None):
     return subprocess.run([sys.executable, '-m', 'roll.v3.cli', '--data-dir', str(data_dir), *args],
-                          text=True, input=json.dumps(payload) if payload is not None else None,
+                          encoding="utf-8", input=json.dumps(payload) if payload is not None else None,
                           capture_output=True, timeout=10, check=check)
 
 
@@ -151,7 +151,7 @@ time.sleep(30)
     timeout = '1.5' if reason == 'timed_out' else '30'
     args = [sys.executable, '-m', 'roll.v3.cli', '--data-dir', str(tmp_path),
             'research', 'task', 'retry', task_id, '--executor', 'codex', '--timeout', timeout]
-    owner = subprocess.Popen(args, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    owner = subprocess.Popen(args, encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     pids = []
     try:
         deadline = time.monotonic() + 5
