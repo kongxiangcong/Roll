@@ -2,7 +2,8 @@ import { bookLabel, planRequest } from "./book.js";
 import { actualOutcomeForm, forwardPanel, openingEvidenceForm } from "./forward-review.js";
 import { subjectivePlanPanel } from "./subjective-plan.js";
 import { trackingControls } from "./strategy-tracking.js";
-import { cashBreakdown } from "./account-budget.js";
+import { todayStocks, temperature } from "./today.js";
+import { cashBreakdown, cashEventForm } from "./account-budget.js";
 import { reasonLabel, revisionCard } from "./plan-revision.js";
 import { el, marketMasterDetail, marketTable } from "./market-view.js";
 import { marketBrief } from "./market-brief.js";
@@ -236,6 +237,7 @@ bookSelect.addEventListener("change", () => {
 
 /* ---------- Overview ---------- */
 let overviewReturn = null;
+let todaySymbol = null;
 
 function currentMarketBrief() {
   const mounted = app.querySelector(".market-brief");
@@ -339,12 +341,6 @@ async function renderOverview() {
     !(ov.risk_exits || []).length ? el("span", { class: "muted" }, "暂无待执行风险退出") : null);
   const brief = currentMarketBrief();
   const rows = ov.watchlist || [];
-  const watch = el("section", { class: "card stack", "aria-label": "观察池" },
-    el("div", { class: "card-head" }, el("h2", { class: "card-title" }, "观察池"),
-      el("a", { href: "#market/watchlist" }, "市场观察池 →")),
-    rows.filter(r => r.in_watchlist).map(r => el("a", { class: "home-row", href: "#lab/" + encodeURIComponent(r.symbol) },
-      el("strong", {}, r.name), el("span", { class: "muted" }, r.symbol), el("span", {}, pct(r.change_pct, true)))),
-    stockLookup());
   for (const row of rows.filter(r => r.holding_shares > 0)) {
     risks.append(el("a", { class: "home-row", href: "#decision/" + encodeURIComponent(row.symbol) },
       el("strong", {}, row.name), el("span", {}, row.holding_shares + " 股"),
@@ -359,8 +355,19 @@ async function renderOverview() {
       el("strong", {}, row.name), el("span", {}, row.latest_plan.confirmation_status === "CONFIRMED" ? "查看已确认计划" : "查看买入计划")));
   }
   if (!todoBar.querySelector("button, a")) todoBar.append(el("span", { class: "muted" }, "当前没有待办"));
-  app.replaceChildren(el("div", { class: "home-grid" }, todoBar, accountCard), brief,
-    el("div", { class: "grid-2" }, risks, watch));
+  const stocks = todayStocks(ov, row => el("div", { class: "actions" },
+    el("a", { class: "btn btn-primary", href: "#lab/" + encodeURIComponent(row.symbol) }, "个股研究"),
+    el("a", { class: "btn", href: "#decision/" + encodeURIComponent(row.symbol) }, "查看预案"),
+    accountEntry(api, bookId, row.symbol, showToast)), stockLookup(), todaySymbol, symbol => { todaySymbol = symbol; });
+  const update = el("details", {}, el("summary", {}, "更新账户"),
+    cashEventForm(acct, async data => {
+      await api("/api/account/" + encodeURIComponent(bookId) + "/cash", {method:"POST", body:data});
+      if (state.bookId === bookId && state.view === "overview") await render();
+    }, showToast), cashBreakdown(acct));
+  accountCard.append(update);
+  const sidebar = el("aside", { class: "stack" }, accountCard, stocks.firstElementChild);
+  app.replaceChildren(temperature(ov), brief, el("div", { class: "today-stocks" }, sidebar, stocks.lastElementChild),
+    el("div", { class: "grid-2" }, risks, todoBar));
   if (origin) {
     await brief.ready;
     if (!todoBar.isConnected) return;

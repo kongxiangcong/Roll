@@ -1,0 +1,44 @@
+import { el } from "./market-view.js";
+import { aligned, comparisonRows, gap, percent } from "./comparisons.js";
+
+export function temperature(overview) {
+  const market = overview.market_env.benchmark;
+  const rows = overview.watchlist.filter(r => r.trade_date === overview.trade_date && r.change_pct != null);
+  const average = rows.length ? rows.reduce((sum, row) => sum + row.change_pct, 0) / rows.length : null;
+  return el("section", { class: "temperature" }, el("h2", {}, "今天冷还是热"),
+    comparisonRows([{label: market.name, actual: market.change_pct}, {label: "我的票", actual: average}]),
+    el("small", {}, "我的票按当日有行情的自选与持仓等权计算 · " + rows.length + " 只"));
+}
+
+export function todayStocks(overview, actions, lookup, selectedSymbol, onSelect) {
+  const rows = overview.watchlist;
+  const master = el("section", { class: "card stack" }, el("h2", {}, "我的票"), lookup);
+  const detail = el("section", { class: "card stack" });
+  const grid = el("div", { class: "today-stocks" }, master, detail);
+  if (!rows.length) {
+    detail.append(gap("自选与持仓", "暂时没有可比较的标的", "在市场页添加自选或录入持仓。"));
+    return grid;
+  }
+  const buttons = rows.map(row => el("button", { class: "home-row", type: "button", onclick: () => select(row) },
+    el("strong", {}, row.name), el("small", {}, row.symbol), el("span", {class:"num"}, percent(row.change_pct))));
+  master.append(...buttons, el("a", { href: "#market/watchlist" }, "管理自选与持仓 →"));
+  function select(row) {
+    onSelect(row.symbol);
+    rows.forEach((r,i) => buttons[i].setAttribute("aria-pressed", String(r === row)));
+    const metrics = row.metrics, bench = overview.market_env.benchmark;
+    const windows = [1,5,20,60].map(days => ({label: days + " 日", ...aligned(metrics.closes, bench.closes, days)}));
+    const absent = windows.filter(w => w.actual == null).map(w => w.label);
+    detail.replaceChildren(el("h2", {}, row.name + " · " + row.symbol),
+      el("div", { class: "stock-metrics" },
+        el("section", {}, el("h3", {}, "区间收益对比"), comparisonRows(windows),
+          absent.length ? gap(absent.join("、") + "同窗收益", "阻断对应区间的对比", "同步标的与沪深 300 日线。") : null),
+        el("section", {}, el("h3", {}, "相对强弱 · 20 日"), comparisonRows([
+          {label:"对沪深 300", actual:windows[2].excess}, {label:"对行业", actual:metrics.rel_industry_20d}]),
+          metrics.rel_industry_20d == null ? gap("行业对照", "仅影响行业超额", row.industry?.gap || "补入行业归属与同期收盘价。") : null,
+          el("h3", {}, "波动与风险"), comparisonRows([{label:"20 日波动",actual:metrics.volatility_20d},
+            {label:"60 日回撤",actual:metrics.max_drawdown_60d}], true))),
+      el("h3", {}, "策略与预案"), el("p", {}, row.latest_plan?.summary || "暂无交易计划"), actions(row));
+  }
+  select(rows.find(row => row.symbol === selectedSymbol) || rows[0]);
+  return grid;
+}

@@ -178,7 +178,11 @@ def tracked_symbols(data_dir, *, book_id="real", as_of=None):
 
 
 def _market_metrics(db, symbols, *, end, cutoff):
-    return {symbol: _series_metrics(_latest_bars(db, symbol, end=end, cutoff=cutoff)) for symbol in symbols}
+    result = {}
+    for symbol in symbols:
+        bars = _latest_bars(db, symbol, end=end, cutoff=cutoff)
+        result[symbol] = {**_series_metrics(bars), "closes": {bar["trade_date"]: bar["close"] for bar in bars}}
+    return result
 
 
 def _industry_comparisons(db, symbols, day, cutoff):
@@ -379,10 +383,12 @@ def _watchlist_rows(data_dir, *, book_id, cutoff_iso, watch_map, ordered_symbols
         strategies = registry.for_symbol(symbol, cutoff_iso, include_ineligible=True)
         admitted = [s for s in strategies if s["production_eligible"]]
         accepted = [s for s in strategies if s["status"] == "accepted"]
-        rel_bench = (
-            (m["return_20d"] - benchmark_metrics["return_20d"])
-            if (m["return_20d"] is not None and benchmark_metrics["return_20d"] is not None) else None
-        )
+        stock, benchmark = m["closes"], benchmark_metrics["closes"]
+        common = sorted(stock.keys() & benchmark.keys())
+        rel_bench = None
+        if len(common) >= 21:
+            start, end = common[-21], common[-1]
+            rel_bench = stock[end] / stock[start] - benchmark[end] / benchmark[start]
         watchlist_rows.append({
             "symbol": symbol,
             "name": display_name(symbol, watch_map.get(symbol)),
