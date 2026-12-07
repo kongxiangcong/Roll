@@ -81,3 +81,37 @@ export function cashEventForm(account, submit, notify) {
     } }, id.label, date.label, delta.label, available.label, el("label", {}, "关联刚性支出", link),
     el("button", { type: "submit", class: "btn btn-sm" }, "确认实际出入金")));
 }
+
+export function openingBalance(submit, notify) {
+  const cash = field("账户现金（元）", "number", "", {required:true,min:0,step:"0.01"});
+  const available = field("券商可用现金（元）", "number", "", {required:true,min:0,step:"0.01"});
+  const date = field("基线生效时间", "datetime-local", "", {required:true});
+  const reserve = field("现金预留（元）", "number", "", {required:true,min:0,step:"0.01"});
+  const limits = ["总仓上限","单股上限","行业上限"].map(name =>
+    field(name + "（%）", "number", "", {required:true,min:0,max:100,step:"any"}));
+  const lots = el("div", {class:"stack"});
+  const add = el("button", {type:"button",class:"btn btn-sm",onclick:() => {
+    const row = el("fieldset", {}, el("legend", {}, "持仓批次"),
+      field("股票代码","text","",{required:true,name:"symbol"}).label,
+      field("持仓股数","number","",{required:true,name:"quantity",min:1}).label,
+      field("可卖股数","number","",{required:true,name:"sellable",min:0}).label,
+      el("button",{type:"button",onclick:() => row.remove()},"移除"));
+    lots.append(row);
+  }}, "添加持仓批次");
+  const save = el("button",{type:"submit",class:"btn btn-primary"},"保存账户基线");
+  return el("details", {}, el("summary", {}, "录入账户基线"), el("form",{class:"form-grid",onsubmit:async e => {
+    e.preventDefault();
+    save.disabled = true;
+    try {
+      const positions = [...lots.children].map(row => ({
+        symbol:row.elements.symbol.value.trim(), quantity:Number(row.elements.quantity.value),
+        known_sellable:Number(row.elements.sellable.value)
+      }));
+      await submit({effective_at:new Date(date.input.value).toISOString(), cash:cash.input.value,
+        available_cash:available.input.value, cash_reserve:reserve.input.value, lots:positions,
+        max_total_exposure: Number(limits[0].input.value)/100, max_symbol_exposure:Number(limits[1].input.value)/100,
+        max_industry_exposure:Number(limits[2].input.value)/100});
+    } catch (err) { notify(err.message,true); }
+    finally { save.disabled = false; }
+  }}, date.label, cash.label, available.label, reserve.label, ...limits.map(f => f.label), lots, add, save));
+}

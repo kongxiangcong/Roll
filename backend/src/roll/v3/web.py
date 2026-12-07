@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from roll.v3 import forward_window
-from roll.v3.account import DEFAULT_BOOK_ROLES, AccountLedger
+from roll.v3.account import DEFAULT_BOOK_ROLES, AccountLedger, PositionLot
 from roll.v3.announcement_web import announcement_router
 from roll.v3.development_archive import archive_development
 from roll.v3.development_experiment import PRESET_ID, development_preset
@@ -117,6 +117,24 @@ class AccountEventInput(BaseModel):
     event_id: str = Field(min_length=1)
     effective_at: str
     known_at: str | None = None
+
+
+class OpeningLot(BaseModel):
+    symbol: str = Field(min_length=1)
+    quantity: int = Field(gt=0)
+    known_sellable: int = Field(ge=0)
+    cost: Decimal | None = Field(default=None, ge=0)
+
+
+class OpeningBalance(BaseModel):
+    effective_at: str
+    cash: Decimal = Field(ge=0)
+    available_cash: Decimal = Field(ge=0)
+    lots: list[OpeningLot]
+    cash_reserve: Decimal = Field(ge=0)
+    max_total_exposure: Decimal = Field(ge=0, le=1)
+    max_symbol_exposure: Decimal = Field(ge=0, le=1)
+    max_industry_exposure: Decimal = Field(ge=0, le=1)
 
 
 class CashInput(AccountEventInput):
@@ -391,6 +409,15 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
     def adjust_cash_reserve(book_id: str, payload: CashReserveInput):
         return plans.adjust_cash_reserve(book_id, payload.symbol, now=clock(),
                                          **payload.model_dump(exclude={"symbol"}, exclude_unset=True))
+
+    @app.post("/api/account/{book_id}/baseline")
+    def record_opening_balance(book_id: str, payload: OpeningBalance):
+        if book_id not in DEFAULT_BOOK_ROLES:
+            raise ValueError("请选择已有账本")
+        lots = [PositionLot(lot_id=f"opening-{i}", **lot.model_dump()) for i, lot in enumerate(payload.lots)]
+        plans.initialize_account(book_id, simulated=DEFAULT_BOOK_ROLES[book_id], lots=lots, now=clock(),
+                                 **payload.model_dump(exclude={"lots"}))
+        return {"initialized": True}
 
     @app.post("/api/account/{book_id}/cash")
     def record_cash(book_id: str, payload: CashInput):

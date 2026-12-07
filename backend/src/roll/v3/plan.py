@@ -75,6 +75,15 @@ class PlanLedger:
         self.data_dir = data_dir
         self.db = db
 
+    def initialize_account(self, book_id, *, cash, available_cash, lots, simulated, now, effective_at, **budget):
+        if instant(effective_at) > instant(now) or available_cash > cash:
+            raise ValueError("请核对生效时间和可用现金")
+        with database(self.data_dir, db=self.db, write=True) as db:
+            accounts = AccountLedger(self.data_dir, db=db)
+            accounts.initialize(book_id, cash=cash, available_cash=available_cash, lots=lots, simulated=simulated,
+                                effective_at=effective_at, known_at=now)
+            accounts.set_risk_budget(book_id, budget_id="opening", effective_at=effective_at, known_at=now, **budget)
+
     def adjust_cash_reserve(self, book_id, symbol, budget_id, cash_reserve, now, **terms):
         """Append a budget and recheck this book's candidates against their frozen quotes."""
         cutoff = instant(now)
