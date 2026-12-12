@@ -172,15 +172,29 @@ def collect_stock(request, *, client, clock, data_dir):
     elif "announcement" in request.get("native_series", ()):
         targets = request.get("watch_symbols", ())
     for target in targets:
+        docs = []
         try:
-            for doc in disclosures(client, request, target, clock=clock, body=body):
-                materials.append(doc)
-                if doc["kind"] == "report" and (missing := missing_segment_fields(doc)):
-                    gaps.append(dict(series="stock:financial_disclosure", reason="source_unconnected",
-                                     required_evidence=f"{doc['title']}（{doc['document_id']}）需核实" + "、".join(missing)))
+            docs.extend(disclosures(client, request, target, clock=clock, body=body))
         except SOURCE_ERRORS as error:
             failure("stock:financial_disclosure", f"{target} 定期报告目录及分部原表", error)
             if (isinstance(error, DisclosureChallenge) or isinstance(error, httpx.HTTPStatusError)
-                    and error.response.status_code in (401, 403, 429)):
+                    and error.response.status_code in (401, 403, 429)) and not body:
+                materials.extend(docs)
                 break
+        if body and (key := os.environ.get("INVESTODAY_API_KEY")):
+            from roll.v3.investoday_disclosure import supplement
+            extra, attempts = supplement(client, key, target, request, docs, clock)
+            docs.extend(extra)
+            receipts.extend(attempts)
+            for attempt in attempts:
+                if attempt["status"] in ("fetch_failed", "partial"):
+                    gaps.append(dict(series="stock:financial_disclosure", reason="fetch_failed",
+                        required_evidence=f"核验 Investoday {attempt['endpoint']}（{attempt['status']}，"
+                        f"HTTP {attempt.get('http_status')}，业务码 {attempt.get('business_code')}）"))
+        materials.extend(docs)
+        for doc in docs:
+            if (doc["kind"] == "report" and doc["period_date"].endswith(("06-30", "12-31"))
+                    and doc["source"] != "Investoday 公司主营产品" and (missing := missing_segment_fields(doc))):
+                gaps.append(dict(series="stock:financial_disclosure", reason="source_unconnected",
+                                 required_evidence=f"{doc['title']}（{doc['document_id']}）需核实原表" + "、".join(missing)))
     return dict(observations=observations, materials=materials, gaps=gaps, source_receipts=receipts)

@@ -88,7 +88,7 @@ def install_cli(tmp_path, monkeypatch, body):
 import json, sys
 from pathlib import Path
 if "--version" in sys.argv:
-    print("codex-cli 0.173.0-alpha.4.1" if sys.platform == "win32" else "codex-cli 0.172.0")
+    print("codex-cli 0.174.0-alpha.17")
 elif "debug" in sys.argv:
     print(json.dumps({"models": [{"slug":"gpt-6.2-astra"}]}))
 else:
@@ -109,7 +109,7 @@ print("synthetic-probe-key", file=sys.stderr)
     assert receipt["status"] == "blocked", receipt
     assert receipt["gaps"] == [{"reason": "缺少同期对照", "required_evidence": "上期现金流", "blocking": True}]
     assert receipt["exit_code"] == 0
-    assert receipt["cli_version"] == ("codex-cli 0.173.0-alpha.4.1" if os.name == "nt" else "codex-cli 0.172.0")
+    assert receipt["cli_version"] == "codex-cli 0.174.0-alpha.17"
     assert receipt["draft_version"] is None
     log = (tmp_path / receipt["log_ref"]).read_text(encoding="utf-8")
     assert "synthetic-probe-key" not in log and "synthetic-probe-key" not in str(receipt)

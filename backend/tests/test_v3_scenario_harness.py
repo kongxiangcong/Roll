@@ -84,7 +84,7 @@ def test_codex_runs_one_frozen_scenario_in_isolated_work_directory(tmp_path, mon
     assert schema == strict_output_schema(ScenarioReply.model_json_schema()) and model == result["executor_model_id"]
     assert "hypothesis_ids" in schema["$defs"]["Finding"]["required"]
     receipt = service.attempt(result["attempt_id"])
-    assert receipt["cli_version"] == ("codex-cli 0.173.0-alpha.4.1" if sys.platform == "win32" else "codex-cli 0.172.0")
+    assert receipt["cli_version"] == "codex-cli 0.174.0-alpha.17"
     assert json.loads((tmp_path / receipt["input_ref"]).read_bytes())["public_input"] == public
     assert service.replay(result["result_id"])["raw_reply"]["hypotheses"][0]["depends_on"][-1] == "unknown:tag"
 

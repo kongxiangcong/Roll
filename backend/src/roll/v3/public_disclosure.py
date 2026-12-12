@@ -314,6 +314,15 @@ def pdf_sections(response, url):
             text = page.extract_text(extraction_mode="layout") or ""
             if HEADINGS.search(text) or "主营业务分" in text:
                 result.extend(report_sections(escape(text), f"{url}#page={page_number}"))
+            for match in re.finditer(r"(主营业务分[^\n]{2,40}?)\s*[（(]?单位[：:]\s*"
+                                     r"([千万百亿]*元)\s*币种[：:]\s*(人民币|美元|港元)", text):
+                result.append(dict(kind="excerpt", title="主营业务原表单位", locator=f"{url}#page={page_number}",
+                                   markdown=match[0].strip(), unit=match[2] + " " + match[3]))
+            if (page_number <= 5 and "主要会计数据" in text and "营业收入" in text
+                    and re.search(r"\d[\d,]+\.\d+", text)):
+                start = text.index("主要会计数据")
+                result.append(dict(kind="financial", title="主要会计数据（原页摘录）",
+                                   locator=f"{url}#page={page_number}", markdown=text[start:].strip()))
         return result
     except (PyPdfError, ValueError, OSError) as error:
         raise ValueError("巨潮 PDF 正文解析失败") from error
@@ -332,7 +341,7 @@ def disclosures(client, request, symbol, *, clock, body):
         if failure is not None:
             raise failure
         return
-    latest, listings, blocked = {}, {}, {}
+    listings, blocked = {}, {}
     identities = defaultdict(set)
     for doc in catalog:
         identities[_bulletin_key(doc["disclosed_at"], doc["title"])].add(doc["document_id"])
@@ -355,8 +364,7 @@ def disclosures(client, request, symbol, *, clock, body):
 
     for doc in sorted(catalog, key=lambda d: (d["period_date"], d["disclosed_at"]), reverse=True):
         period = REPORT.search(doc["title"])[2]
-        if latest.setdefault(period, doc["period_date"]) != doc["period_date"]:
-            continue
+        original = []
         if urlsplit(doc["url"]).path.lower().endswith(".pdf") and "static.cninfo.com.cn" not in blocked:
             try:
                 sections = pdf_sections(client.get(doc["url"]), doc["url"])
@@ -365,15 +373,32 @@ def disclosures(client, request, symbol, *, clock, body):
                     blocked["static.cninfo.com.cn"] = error
                 sections = []
             if sections:
-                yield {**doc, "kind": "report", "sections": sections, "received_at": timestamp(clock())}
-                continue
+                original = sections
+                if period not in ("半年度", "年度") or not missing_segment_fields({"sections": original}):
+                    yield {**doc, "kind": "report", "sections": original, "received_at": timestamp(clock())}
+                    continue
         try:
             url = _readable_url(read, doc, listings, identities)
             sections = report_sections(read(url), url) if url else []
         except (httpx.HTTPError, ValueError) as error:
             failure = error
-            continue
-        if sections:
+            sections = []
+        if original:
+            missing = missing_segment_fields({"sections": original})
+            existing = {s["title"] for s in original if s["kind"] == "segment"
+                        and not any(field.startswith(s["title"]) for field in missing)}
+            extra = [s for s in sections if s["kind"] == "segment" and s["title"] not in existing]
+            for table in extra:
+                category = table["title"].removeprefix("主营业务")
+                units = {s["unit"]: s["locator"] for s in original if s["title"] == "主营业务原表单位"
+                         and category in s["markdown"]}
+                if len(units) == 1 and not table["unit"]:
+                    unit, ref = next(iter(units.items()))
+                    table.update(unit=unit, locator=table["locator"] + " · 单位见 " + ref)
+            source = doc["source"] + ("、新浪财经公开报告正文" if extra else "")
+            yield {**doc, "kind": "report", "source": source, "sections": extra + original,
+                   "received_at": timestamp(clock())}
+        elif sections:
             source = doc["source"] if url == doc["url"] else "新浪财经公开报告正文（巨潮资讯公告目录）"
             yield {**doc, "kind": "report", "source": source, "sections": sections, "locator": url,
                    "received_at": timestamp(clock())}

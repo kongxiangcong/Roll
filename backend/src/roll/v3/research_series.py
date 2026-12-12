@@ -218,6 +218,11 @@ def raw_price_basis(row):
 
 def _selection(data_dir, request, scope):
     selection = prepare_snapshot(data_dir, as_of=request["as_of"], use_mode=request["purpose"], scope=scope)
+    if request["target_type"] == "stock":
+        # Excerpts of one identified disclosure differ across renderings. Freeze
+        # their precedence in this snapshot, including the combined original and mirror.
+        selection["source_priority"] = [*selection["source_priority"], "巨潮资讯、新浪财经公开报告正文",
+            "巨潮资讯", "新浪财经公开报告正文（巨潮资讯公告目录）", "Investoday 公告原文摘录"]
     selection.update(selection_rules_version=RESEARCH_SELECTION_RULES, requested_at=utc_timestamp(request["requested_at"]))
     with database(data_dir) as db:
         selection["calendar_extension"] = sorted(day for day in extended_sessions(db) if day <= max(s["end"] for s in scope))
