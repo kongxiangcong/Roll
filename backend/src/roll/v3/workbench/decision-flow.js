@@ -76,8 +76,8 @@ export function decisionFlow({ api, book, simulated = false, symbol, watchlist, 
         ...e.followups.map(f => el("p", {}, `${labels[f.kind]} · ${f.reason}`)),
         !e.validation.length ? el("p", {}, "策略历史与前向样本均缺少可引用版本") : null,
         ...e.validation.map(v => v.source === "主观预案"
-          ? el("p", {}, `主观预案 · 人工设定 · ${v.confirmed_by} · ${plan.subjective_plan?.version || ""}`)
-          : el("p", {}, `策略 ${v.strategy_version} · 历史 ${show(v.historical?.independent_run?.run_id)}，完成往返 ${show(v.historical_sample?.completed_round_trips)} 次，历史样本胜率 ${ratio(v.historical_sample?.win_rate)}，盈亏比 ${show(v.historical_sample?.profit_loss_ratio)} · 前向 ${show(v.forward?.signoff_id)}，样本 ${show(v.forward?.session_dates?.length)} 日 · ${v.coverage_gap.join("、")}`)),
+          ? el("p", {}, `主观预案 · 人工设定 · ${v.confirmed_by}`)
+          : el("p", {}, `策略历史验收 · 完成往返 ${show(v.historical_sample?.completed_round_trips)} 次，历史样本胜率 ${ratio(v.historical_sample?.win_rate)}，盈亏比 ${show(v.historical_sample?.profit_loss_ratio)} · 前向样本 ${show(v.forward?.session_dates?.length)} 日 · ${v.coverage_gap.join("、")}`)),
         el("p", {}, `预案条款 · 触发 ${show(t.trigger)} · ${show(t.entry_rule)}，参考价 ${show(t.reference_price)}，价格区间 ${show(t.price_range)}。有效至 ${t.valid_until}。止损 ${show(t.stop_loss)}，止盈 ${show(t.take_profit)}`),
         ...(plan.candidates || []).filter(item => item.source === "主观预案").map(item =>
           el("p", {}, `主观预案 · ${item.selected ? "采用" : "排除"} · ${item.selection_reasons.map(reasonLabel).join("、")} · 执行限价 ${show(plan.limit_price)} · 止损 ${show(t.stop_loss)} · 止盈 ${show(t.take_profit)}`)),
@@ -200,21 +200,37 @@ export function decisionFlow({ api, book, simulated = false, symbol, watchlist, 
     el("div", { class: "actions" }, submitAnnouncement, button("查看待核实事项", loadConditions)), controls, announcements.root);
 }
 
-export function accountEntry(api, book, symbol, notify, plan = {}) {
+export function accountEntry(api, book, symbol, notify, plan = {}, onRecorded) {
   const field = (label, value = "") => el("label", {}, label, el("input", { value, "aria-label": label }));
   const id = field("券商流水标识"), occurred = field("发生时间"), qty = field("实际股数"), price = field("成交价");
-  const fee = field("费用", "0"), version = field("下单计划版本", plan.plan_id || ""), order = field("券商委托标识");
+  const fee = field("费用", "0"), version = el("label", {}, "下单时的计划", el("select", {"aria-label":"下单时的计划"}, el("option",{value:""},"自主录入"))), order = field("券商委托标识");
   const frozen = field("券商冻结"), available = field("券商可用现金");
   const kind = el("select", { "aria-label": "录入类型" },
     ...Object.entries({ SELL: "实际卖出", BUY: "实际买入", pending: "报单待结果", cancelled: "余单撤销",
       expired: "余单失效", filled: "委托已成交", release: "撤销本地确认" }).map(([value, name]) => el("option", { value }, name)));
+  const plans = version.querySelector("select");
+  if (plan.plan_id) {
+    plans.append(el("option", {value:plan.plan_id}, "当前计划"));
+    plans.value = plan.plan_id;
+  }
+  let loaded = false;
+  async function loadPlans() {
+    if (loaded) return;
+    try {
+      const items = await api("/api/plans", {params:{book_id:book}});
+      for (const item of items.filter(p => p.symbol === symbol && p.plan_id !== plan.plan_id)) {
+        plans.append(el("option", {value:item.plan_id}, [item.session, item.action, item.quantity + " 股"].join(" · ")));
+      }
+      loaded = true;
+    } catch (err) { notify(err.message,true); }
+  }
   const val = f => f.querySelector("input").value.trim();
-  return el("details", {}, el("summary", {}, "录入委托、成交或撤销确认"), el("form", { class: "form-grid",
+  return el("details", {ontoggle:e => { if (e.currentTarget.open) loadPlans(); }}, el("summary", {}, "录入委托、成交或撤销确认"), el("form", { class: "form-grid",
     onsubmit: async event => {
       event.preventDefault();
       const data = { event_id: val(id), effective_at: val(occurred) || new Date().toISOString() };
       if (!data.event_id) return notify("请输入流水标识", true);
-      if (val(version)) data.plan_id = val(version);
+      if (plans.value) data.plan_id = plans.value;
       let path = "orders";
       if (["BUY", "SELL"].includes(kind.value)) {
         path = "fills";
@@ -228,7 +244,11 @@ export function accountEntry(api, book, symbol, notify, plan = {}) {
         if (val(frozen)) data.broker_frozen = val(frozen);
         if (val(available)) data.broker_available_cash = val(available);
       }
-      try { await api(`/api/account/${encodeURIComponent(book)}/${path}`, { method: "POST", body: data }); notify("已登记"); }
+      try {
+        await api(`/api/account/${encodeURIComponent(book)}/${path}`, { method: "POST", body: data });
+        notify("已登记");
+        await onRecorded?.();
+      }
       catch (err) { notify(err.message, true); }
     } }, kind, id, occurred, version, qty, price, fee, order, frozen, available,
     el("button", { type: "submit", class: "btn btn-sm" }, "保存账户事实")));

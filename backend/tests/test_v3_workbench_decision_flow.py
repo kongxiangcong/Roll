@@ -108,7 +108,7 @@ def test_followup_levels_persist_after_attempts(workbench, tmp_path):
     with page.expect_response(lambda response: response.url.endswith("/plans/recheck")) as rechecked:
         page.get_by_role("button", name="研究发布后重核").click()
     revised, = rechecked.value.json()["plans"]
-    receipt = page.get_by_role("region", name="已落账修订").filter(has_text=revised["plan_id"])
+    receipt = page.locator(f'[data-plan-id="{revised["plan_id"]}"][aria-label="已落账修订"]')
     pw.expect(receipt).to_contain_text("行情截止")
 
 
@@ -129,7 +129,7 @@ def test_compare_wait_confirm_and_record_partial_fill(workbench, tmp_path):
     confirmed = next(p for p in api.get("/api/plans").json() if p["symbol"] == SYMBOL)
     page.get_by_text("录入委托、成交或撤销确认").click()
     page.get_by_label("录入类型").select_option("BUY")
-    page.get_by_label("下单计划版本").fill(confirmed["plan_id"])
+    page.get_by_label("下单时的计划").select_option(confirmed["plan_id"])
     page.get_by_label("券商流水标识").fill("partial")
     page.get_by_label("发生时间").fill(DECISION)
     page.get_by_label("实际股数").fill("40")
@@ -164,23 +164,23 @@ def test_strategy_tracking_shows_each_symbols_own_admission(workbench, tmp_path)
     bank = "600036.SH"
     page.goto("http://roll.test/#decision/" + SYMBOL)
     eligibility = page.get_by_role("region", name="本票规则策略资格")
-    pw.expect(eligibility).to_contain_text(copper, timeout=2500)
+    pw.expect(eligibility.locator("[data-strategy]")).to_have_attribute("data-strategy", copper, timeout=2500)
     pw.expect(eligibility).to_contain_text("本票已准入")
     page.on("dialog", lambda dialog: dialog.accept())
     page.get_by_role("button", name="预览并关联方案跟踪").click()
     pw.expect(page.get_by_role("button", name="退回观察")).to_be_visible()
     page.reload()
-    pw.expect(eligibility).to_contain_text("当前关联 " + copper)
+    pw.expect(eligibility.locator("[data-associated]")).to_have_attribute("data-associated", copper)
     other = StrategyRegistry(tmp_path).freeze_default(symbol=bank, frozen_at=DECISION)["strategy"]["version"]
     api.post("/api/watchlist", json={"symbol": bank})
     page.goto("http://roll.test/#decision/" + bank)
-    pw.expect(eligibility).to_contain_text(other)
+    pw.expect(eligibility.locator("[data-strategy]")).to_have_attribute("data-strategy", other)
     pw.expect(eligibility).to_contain_text("本票未准入")
     pw.expect(eligibility).not_to_contain_text(copper)
     page.get_by_role("button", name="独立试算").click()
     pw.expect(page.get_by_role("region", name=bank + " 规则候选")).to_contain_text("策略未获主动决策准入")
     page.reload()
-    pw.expect(eligibility).to_contain_text(other)
+    pw.expect(eligibility.locator("[data-strategy]")).to_have_attribute("data-strategy", other)
 
 
 def test_author_reopens_confirms_and_links_subjective_terms(workbench, tmp_path, clock):

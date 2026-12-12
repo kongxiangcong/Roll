@@ -53,7 +53,7 @@ def test_registered_and_current_plan_navigation():
         app = page.locator("#app")
         playwright.expect(app).to_contain_text("登记时的判断")
         page.get_by_text("计划条件", exact=True).click()
-        assert "old-version" in app.inner_text()
+        assert app.locator("details[data-plan-id]").get_attribute("data-plan-id") == "old-version"
         assert "资金预留\n¥0" in app.inner_text()
         assert "目标交易日 2026-11-27" in app.inner_text()
         assert "复盘日期 2026-11-26" in app.inner_text()
@@ -65,10 +65,10 @@ def test_registered_and_current_plan_navigation():
         assert page.locator("#book-select").input_value() == book
         assert page.locator("#trade-date-pill").inner_text() == "2026-11-26"
         assert "¥1,000" in app.inner_text()
-        page.get_by_role("link", name="交易与复盘").click()
+        page.goto("http://roll.test/#decision/" + symbol)
         playwright.expect(app).to_contain_text("后续活动计划的判断")
         page.get_by_text("计划条件", exact=True).click()
-        assert "current-version" in app.inner_text()
+        assert app.locator("details[data-plan-id]").get_attribute("data-plan-id") == "current-version"
         assert "登记时的判断" not in app.inner_text()
         for route, message in [("missing", "复盘登记不存在"), ("record", "该复盘登记没有标的")]:
             page.goto(f"http://roll.test/#decision/000001.SZ/review/{route}")

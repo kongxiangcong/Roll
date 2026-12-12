@@ -28,7 +28,9 @@ def test_fill_opens_order_time_terms_after_late_publication(tmp_path, clock):
         page.get_by_role("button", name="预览整本账登记").click()
         page.get_by_role("button", name="确认整本账登记").click()
         expect(page.locator("#toast")).to_contain_text("已登记盘后计划")
+        page.locator(".stages a").filter(has_text="复盘").click()
         expect(page.get_by_role("button", name="结算影子")).to_be_visible()
+        page.locator(".stages a").filter(has_text="决策与执行").click()
         registration, = client.get("/api/reviews").json()
         review_url = f"/api/reviews/{registration['registration_id']}"
         question = "存货公告是否影响成本核算？"
@@ -50,7 +52,8 @@ def test_fill_opens_order_time_terms_after_late_publication(tmp_path, clock):
             clock[0] = "2026-11-30T09:40:00+08:00"
             page.get_by_text("录入委托、成交或撤销确认").click()
             page.get_by_label("录入类型").select_option("BUY")
-            for label, value in [("下单计划版本", original["plan_id"]), ("券商流水标识", "JX-FILL"),
+            page.get_by_label("下单时的计划").select_option(original["plan_id"])
+            for label, value in [ ("券商流水标识", "JX-FILL"),
                                  ("发生时间", clock[0]), ("实际股数", str(original["quantity"])),
                                  ("成交价", "11")]:
                 page.get_by_label(label, exact=True).fill(value)
@@ -63,13 +66,14 @@ def test_fill_opens_order_time_terms_after_late_publication(tmp_path, clock):
         finally:
             release.set()
 
+        page.locator(".stages a").filter(has_text="复盘").click()
         page.get_by_role("link", name="打开原复盘登记").click()
         item = page.get_by_role("region", name=question)
         item.get_by_role("button", name="打开本次研究结果").click()
         result_id = client.get(f"/api/announcements/{SYMBOL}").json()[0]["result_id"]
         expect(item).to_contain_text(result_id)
         item.get_by_role("button", name="据此起草/更新交易档案约束").click()
-        item.get_by_label("版本", exact=True).fill("post-fill")
+        item.get_by_label("草稿名称", exact=True).fill("post-fill")
         item.get_by_label("有效期截止", exact=True).fill("2027-01-15T15:00")
         item.get_by_role("button", name="保存草稿").click()
         expect(item).to_contain_text("草稿已保存")
@@ -79,9 +83,9 @@ def test_fill_opens_order_time_terms_after_late_publication(tmp_path, clock):
         expect(item).to_contain_text("已发布新版本")
         page.get_by_role("button", name="研究发布后重核").click()
         revision = page.get_by_role("region", name="已落账修订")
-        expect(revision).to_contain_text(original["plan_id"])
+        expect(revision).to_have_attribute("data-plan-id", original["plan_id"])
         linked = page.get_by_role("region", name="成交后关联研究")
-        expect(linked).to_contain_text("post-fill")
+        expect(linked).to_contain_text("研究已关联")
         new, = client.get("/api/plans").json()
         assert new["plan_id"] == original["plan_id"]
         assert new["revision_comparison"] == original["revision_comparison"]
@@ -89,8 +93,8 @@ def test_fill_opens_order_time_terms_after_late_publication(tmp_path, clock):
         trade = page.get_by_role("region", name="成交 JX-FILL")
         trade.get_by_role("button", name="查看下单时的计划").click()
         historical = trade.get_by_role("region", name="已落账修订")
-        expect(historical).to_contain_text(original["plan_id"])
-        expect(historical).to_contain_text("entry")
+        expect(historical).to_have_attribute("data-plan-id", original["plan_id"])
+        assert client.get("/api/plans/"+original["plan_id"]).json()["dossier_version"] == "entry"
         expect(historical).to_contain_text("2026-12-19T16:00:00.000000+00:00")
         expect(historical.get_by_role("row", name="股数").get_by_role("cell").last).to_have_text("100")
         expect(historical).not_to_contain_text("post-fill")

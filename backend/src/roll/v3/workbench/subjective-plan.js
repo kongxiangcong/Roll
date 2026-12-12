@@ -82,14 +82,14 @@ export function subjectivePlanPanel({ api, book, symbol, strategies }) {
   async function refresh() {
     state = await api(url);
     const current = state.current;
-    summary.replaceChildren(current ? `当前版本 ${current.version} · ${current.confirmed_by} · ${state.associated ? "已关联" : "待关联"}` : "尚无已确认条款");
+    summary.replaceChildren(current ? `${current.confirmed_by} · ${state.associated ? "已关联" : "待关联"}` : "尚无已确认条款");
     if (current) summary.append(button(state.associated ? "解除预案关联" : "关联此预案并跟踪", async () => {
       await api(url + "/association", { method: "PUT", body: { associated: !state.associated } });
       await refresh();
     }));
     history.replaceChildren(el("summary", {}, "已确认版本"), ...(state.versions || []).map(version =>
-      el("details", {}, el("summary", {}, `${version.version} · ${version.confirmed_by} · 生效 ${version.effective_at}`),
-        el("p", {}, `前版 ${version.previous_version || "首版"} · 来源 ${version.source_result_id || "人工设定"} · 有效至 ${version.terms.valid_until}`),
+      el("details", {}, el("summary", {}, `${version.confirmed_by} · 生效 ${version.effective_at.slice(0,10)}`),
+        el("p", {}, `来源 ${version.source_result_id ? "个股研究" : "人工设定"} · 有效至 ${version.terms.valid_until}`),
         el("p", {}, `入场区间 [${version.terms.entry_low}, ${version.terms.entry_high}] · 目标比例 ${version.terms.target_fraction ?? "未设"} · 股数上限 ${version.terms.max_shares ?? "未设"}`),
         el("p", {}, `止损 ${version.terms.stop_loss} · 止盈 ${version.terms.take_profit}`))));
     const saved = state.draft;
@@ -112,7 +112,7 @@ export function subjectivePlanPanel({ api, book, symbol, strategies }) {
       })), preview, author.label, button("确认预案生效", async () => {
         const result = await api(url + "/confirm", { method: "POST", body: { ...body(), confirmed_by: author.control.value } });
         await refresh();
-        receipt.textContent = "已确认主观预案 " + result.version;
+        receipt.textContent = "已确认主观预案";
       }));
   }
   refresh().catch(err => { receipt.textContent = err.message; });

@@ -87,7 +87,7 @@ def test_rehearsal_plan_reserves_cash_until_released_in_browser(tmp_path, clock)
         assert comparison.value.ok, comparison.value.text()
         page.get_by_role("button", name="确认 " + SYMBOL).click()
         expect(page.get_by_role("button", name="撤销计划", exact=True)).to_be_visible()
-        page.get_by_role("link", name="首页").click()
+        page.get_by_role("link", name="今日").click()
         expect(funds).not_to_have_text("¥2,200")
         reserved = funds.inner_text()
         assert Decimal(reserved.removeprefix("¥").replace(",", "")) < 2200
@@ -103,7 +103,7 @@ def test_rehearsal_plan_reserves_cash_until_released_in_browser(tmp_path, clock)
         expect(page.get_by_role("status").filter(has_text="已撤销计划")).to_be_visible()
         expect(page.get_by_role("button", name="撤销计划", exact=True)).to_have_count(0)
         assert comparisons == []
-        page.get_by_role("link", name="首页").click()
+        page.get_by_role("link", name="今日").click()
         expect(funds).to_have_text("¥2,200")
         assert api.get("/api/plans", params={"book_id": "real"}).json() == []
 

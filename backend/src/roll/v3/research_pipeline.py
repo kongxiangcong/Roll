@@ -252,6 +252,8 @@ class ResearchService:
             from roll.v3.research_availability import RECONSTRUCTION_NOTICE
             request["usage_notice"] = RECONSTRUCTION_NOTICE
         dependencies = scenario.dependencies
+        if target_type == "stock" and target_id != "600362.SH":
+            dependencies = [d for d in dependencies if d["series"] != "commodity:copper"]
         if scenario_id == "industry_context":
             dependencies = [{**d, "series": "industry:" + target_id} if d["series"] == "daily_bar" else d
                             for d in dependencies]

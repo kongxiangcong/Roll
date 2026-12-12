@@ -81,6 +81,7 @@ def material_records(request, response):
     namespace = "stock" if request["target_type"] == "stock" else request["scenario_id"]
     series = "research_material:" + namespace
     records, unreadable = [], []
+    readable_ids = set()
     for item in response.get("materials", []):
         target = item.get("target_id") or item.get("symbol")
         if target and target != request["target_id"]:
@@ -92,9 +93,12 @@ def material_records(request, response):
             continue
         material = freeze_disclosure(item, request["requested_at"])
         if not material:
-            unreadable.append(dict(series=series, reason="source_unconnected", question=item.get("title", "公开材料"),
-                                   blocking=False, required_evidence="需要带出处及定位的可读公开材料正文"))
+            unreadable.append((item.get("document_id"), dict(series=series, reason="source_unconnected",
+                               question=item.get("title", "公开材料"), blocking=False,
+                               required_evidence="需要带出处及定位的可读公开材料正文")))
             continue
+        if item.get("document_id"):
+            readable_ids.add(item["document_id"])
         dates = {key: item.get(key) for key in ("period_date", "disclosed_at", "approved_window")}
         content_hash = digest([material["sha256"], material["locator"], material["title"]])
         version = version_hash(content_hash, item)
@@ -107,4 +111,4 @@ def material_records(request, response):
                             assumed_available_at=item.get("assumed_available_at"),
                             availability_assumption=item.get("availability_assumption"),
                             available_evidence=item.get("available_evidence"), payload={**material, **dates, "content_hash": content_hash, "version_hash": version}))
-    return series, records, unreadable
+    return series, records, [gap for doc_id, gap in unreadable if doc_id not in readable_ids]

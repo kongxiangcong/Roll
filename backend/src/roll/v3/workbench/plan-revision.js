@@ -82,19 +82,15 @@ export function revisionCard(diff, api, followups = []) {
     const effect = item.kind === "entry_condition" && item.current === "resolved" ? " · 解除该项新增风险限制" : "";
     details.push(item.reason + " · " + status[item.previous] + " → " + status[item.current] + " · " + item.id + effect);
   }
-  const card = el("section", { "aria-label": "已落账修订", class: "stack", style: "overflow-wrap:anywhere" },
+  const card = el("section", { "aria-label": "已落账修订", "data-plan-id":current.plan_id, "data-previous-plan":previous?.plan_id, class: "stack", style: "overflow-wrap:anywhere" },
     el("strong", {}, previous ? "已落账修订" : "已落账首版"),
-    el("p", {}, [previous?.plan_id, current.plan_id].filter(Boolean).join(" → ")),
-    el("p", {}, "修订 · " + current.trigger_reason + " · 行情截止 " + valueText(current.market_as_of)),
+    el("p", {}, "修订 · " + current.trigger_reason + " · 行情截止 " + valueText(current.market_as_of?.slice(0,10))),
     el("div", { class: "table-wrap" }, el("table", { class: "clean" },
       el("thead", {}, el("tr", {}, el("th", {}, "比较项"), previous ? el("th", {}, "前版") : null, el("th", {}, "本版"))),
       el("tbody", {},
-        row("档案版本", s => s.dossier_version), row("来源结果", s => s.source_result_id || "来源缺失"),
-        row("预算版本", s => s.budget_id),
-        row("数据快照", s => s.snapshot_id), row("账户快照", s => s.account_snapshot_id),
         ...((current.subjective_plan || previous?.subjective_plan) ? [
-          row("确认预案版本", s => s.subjective_plan?.version), row("预案确认人", s => s.subjective_plan?.confirmed_by),
-          row("预案来源研究", s => s.subjective_plan?.source_result_id), row("预案生效", s => s.subjective_plan?.effective_at),
+          row("预案确认人", s => s.subjective_plan?.confirmed_by),
+          row("预案生效", s => s.subjective_plan?.effective_at),
         ] : []),
         ...research, row("动作", s => s.action), row("股数", s => s.quantity),
         row("计划占用（元）", s => s.cash_reserved), row("合并止损损失（元）", s => s.risk?.loss),
@@ -105,14 +101,14 @@ export function revisionCard(diff, api, followups = []) {
         row("确认状态", s => ({ CONFIRMED: "已确认", PREVIEW: "预览，未确认", PENDING: "待定，未确认" })[s.confirmation_status] || s.confirmation_status),
         row("阻断原因", s => s.blocking_reasons.map(reasonLabel)),
         row("裁决依据", s => Object.values(s.reasons || {}).flat().map(reasonLabel)),
-        row("行情截止", s => s.market_as_of), row("账户获知", s => s.account_known_at),
-        row("账户生效", s => s.effective_at), row("触发生效", s => s.trigger_effective_at || s.published_at)))),
+        row("行情截止", s => s.market_as_of?.slice(0,10)), row("账户获知", s => s.account_known_at?.slice(0,10)),
+        row("账户生效", s => s.effective_at?.slice(0,10)), row("触发生效", s => (s.trigger_effective_at || s.published_at)?.slice(0,10))))),
     ...details.map(text => el("p", {}, text)),
     api && previous ? replayButton(api, previous, "复算前版") : null,
     api ? replayButton(api, current, "复算本版") : null);
   if (!followups.length) return card;
   return el("div", { class: "stack" }, card,
     el("section", { "aria-label": "成交后关联研究" }, el("strong", {}, "成交后关联研究"),
-      ...followups.map(record => el("p", {}, `${record.source_result_id} · 档案 ${valueText(record.dossier_version)} · 预案 ${valueText(record.subjective_version)} · ${record.recorded_at}`))));
+      ...followups.map(record => el("p", {}, `${record.recorded_at.slice(0,10)} · 研究已关联`))));
 
 }

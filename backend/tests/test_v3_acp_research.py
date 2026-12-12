@@ -1,3 +1,4 @@
+import sys
 import pytest
 
 from fastapi.testclient import TestClient
@@ -6,6 +7,7 @@ from roll.v3.web import create_app
 from test_v3_research_tasks import snapshot, start, task_cli, material_file
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="ACP container cleanup requires the Linux supervisor")
 @pytest.mark.parametrize("outcome", ["blocked", "draft_ready", "invalid_response"])
 def test_workbench_selects_configured_acp_for_next_cli_attempt(tmp_path, monkeypatch, snapshot, outcome):
     (tmp_path / "research-harnesses.toml").write_text("""

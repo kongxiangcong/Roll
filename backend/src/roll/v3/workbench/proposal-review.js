@@ -20,7 +20,7 @@ export function researchContext(proposal) {
     el("h4", {}, "市场环境简报"),
     ...Object.entries({ market_long: "长期", market_mid: "中期", market_short: "短期" }).map(([key, label]) => {
       const brief = inputs.market[key];
-      return el("p", {}, label + " · " + (brief ? [brief.headline || brief.summary, brief.result_id].filter(Boolean).join(" · ") : "缺少截至当时已交付的简报"));
+      return el("p", {"data-result-id":brief?.result_id}, label + " · " + (brief ? brief.headline || brief.summary : "缺少截至当时已交付的简报"));
     }),
     el("details", { open: true }, el("summary", {}, "研究假设与发现"),
       ...inputs.hypotheses.map(h => el("div", { class: "stack" },
@@ -28,9 +28,9 @@ export function researchContext(proposal) {
         ...h.findings.map(f => el("span", {}, `${f.statement} · ${f.evidence_refs.join("、")}`)),
         ...h.gaps.map(gap => el("small", {}, gap))))),
     el("details", {}, el("summary", {}, "研究范围与待补事项"),
-      el("p", {}, `截止 ${inputs.as_of} · 研究结果 ${inputs.result_id}`),
-      el("p", {}, `基线档案 ${valueText(inputs.dossier_version)} · 基线预案 ${valueText(inputs.subjective_version)}`),
-      el("p", {}, `预算版本 ${valueText(inputs.risk_budget?.budget_id)} · 计划净占用 ${valueText(inputs.commitments?.net_commitment)} · 可分配现金 ${valueText(inputs.commitments?.cash_available_to_allocate)}`),
+      el("p", {}, `依据所属期 ${inputs.as_of.slice(0,10)}`),
+      el("p", {}, `基线档案 ${inputs.dossier_version ? "已有" : "未取得"} · 基线预案 ${inputs.subjective_version ? "已有" : "未取得"}`),
+      el("p", {}, `计划净占用 ${valueText(inputs.commitments?.net_commitment)} · 可分配现金 ${valueText(inputs.commitments?.cash_available_to_allocate)}`),
       ...(proposal.gaps || []).map(gap => el("p", {}, valueText(gap)))));
 }
 

@@ -179,7 +179,8 @@ def test_jiangxi_copper_detail_then_review_shows_two_versions_and_closure_eviden
                       dict(kind="operations", title="加工费压力", locator="第32页第3段",
                            markdown="外购精矿 TC/RC 加工费下降，冶炼利润受到挤压。第33页：旧产线已停止，新产线产量增加。")]))
         now[0] = seeded["as_of"]
-        page.get_by_role("link", name="交易与复盘").click()
+        page.get_by_role("link", name="研究与决策", exact=True).click()
+        page.locator(".stages a").filter(has_text="复盘").click()
         page.locator("#book-select").select_option("m0a-example")
         expect(card).to_have_attribute("data-result-id", first)
         card.get_by_role("button", name="基于新材料重核").click()
@@ -221,19 +222,19 @@ def test_jiangxi_copper_detail_then_review_shows_two_versions_and_closure_eviden
         assert read(client) == view and len(frozen) == calls_before_replay
         draft = card.get_by_role("button", name="据此起草/更新交易档案约束")
         draft.click()
-        expect(card.locator(".source-draft")).to_contain_text(first)
-        card.get_by_label("版本", exact=True).fill("from-first")
+        expect(card.locator("[data-source-result]")).to_have_attribute("data-source-result", first)
+        draft_version = card.locator(".source-draft").get_attribute("data-draft-version")
         card.get_by_label("有效期截止", exact=True).fill("2027-01-01T12:00")
         card.get_by_role("button", name="保存草稿").click()
         expect(card.get_by_text("草稿已保存", exact=False)).to_be_visible()
-        saved = client.get(f"/api/research/{STOCK}/drafts", params={"version": "from-first"}).json()
+        saved = client.get(f"/api/research/{STOCK}/drafts", params={"version": draft_version}).json()
         assert saved["source_result_id"] == first and first != second
         wrong_target = client.post("/api/research/000001.SZ/drafts", json={
             "version": "foreign", "markdown": saved["markdown"]})
         assert wrong_target.status_code == 400
         card.get_by_role("button", name="退出草稿").click()
         draft.click()
-        expect(card.get_by_label("版本", exact=True)).to_have_value("from-first")
+        expect(card.locator(".source-draft")).to_have_attribute("data-draft-version", draft_version)
         card.get_by_role("button", name="退出草稿").click()
         card.get_by_label("历史版本").select_option("")
         expect(card.get_by_text("已确认展示", exact=False)).to_be_visible()

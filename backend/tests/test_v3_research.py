@@ -22,7 +22,7 @@ def test_imported_markdown_stays_a_draft(tmp_path):
     draft = research_cli(tmp_path, "show", "600362.SH", "--draft")
     assert draft["version"] == "first-draft"
     assert draft["review_status"] == "draft"
-    assert draft["markdown"] == markdown
+    assert draft["markdown"].encode("utf-8") == path.read_bytes()
     assert research_cli(tmp_path, "show", "600362.SH") is None
 
 

@@ -19,7 +19,7 @@ function localTime(value) {
 }
 
 function dossierEditor(base, changed) {
-  const version = el("input", { value: base.version });
+  const title = el("input", {placeholder:"可选，保存时使用此名称"});
   const gate = choice(["unknown", "pass", "fail"], base.fundamental_gate);
   const thesis = choice(["unknown", "watch", "intact", "broken"], base.thesis_status);
   const expiry = el("input", { type: "datetime-local", value: localTime(base.valid_until) });
@@ -30,12 +30,12 @@ function dossierEditor(base, changed) {
   const body = el("textarea", { rows: 4 }, base.body || "");
   body.addEventListener("input", changed);
   const element = el("section", { class: "stack", "aria-label": "编辑研究档案" },
-    el("h4", {}, "研究档案"), el("div", { class: "form-grid", oninput: changed }, field("版本", version), field("基本面门禁", gate),
+    el("h4", {}, "研究档案"), el("div", { class: "form-grid", oninput: changed }, field("草稿名称", title), field("基本面门禁", gate),
       field("投资逻辑状态", thesis), field("有效期截止", expiry)), dossierFields({ strategies, triggers, basis, evidence }, changed),
     field("档案正文", body));
   function read() {
     const items = JSON.parse(evidence.value);
-    return { ...base, version: version.value.trim(), body: body.value, fundamental_gate: gate.value,
+    return { ...base, version:title.value.trim() || base.version, body: body.value, fundamental_gate: gate.value,
       thesis_status: thesis.value, valid_until: expiry.value ? new Date(expiry.value).toISOString() : null,
       strategy_whitelist: JSON.parse(strategies.value), invalidation_triggers: JSON.parse(triggers.value),
       constraint_basis: JSON.parse(basis.value), evidence: items, evidence_refs: items.map(e => e.id) };
@@ -78,6 +78,7 @@ export function sourceDraft(api, symbol, sourceId, book = "real", onPublished) {
     finally { if (live()) open.disabled = false; }
 
     function draw(view, display = view) {
+      root.dataset.draftVersion = display.dossier.version;
       clearTimeout(timer);
       const fields = el("div", {}, fieldComparison(view.fields, apply));
       function apply(group, key, value) {
@@ -143,7 +144,7 @@ export function sourceDraft(api, symbol, sourceId, book = "real", onPublished) {
         approvals.replaceChildren();
         for (const [group, label, name] of [["dossier", "确认人", "确认发布"], ["subjective", "预案确认人", "确认预案生效"]]) {
           const receipt = view.receipts[group];
-          if (receipt) approvals.append(el("p", {}, `${group === "dossier" ? "档案发布" : "预案确认"}回执 · ${receipt.version} · ${receipt.confirmed_by} · 前版 ${receipt.previous_version || "首版"} · 来源 ${receipt.source_result_id}`));
+          if (receipt) approvals.append(el("p", {}, (group === "dossier" ? "档案已发布" : "预案已确认") + " · " + receipt.confirmed_by));
           if (receipt && group === "dossier" && onPublished) {
             approvals.append(el("a", { href: "#decision/" + encodeURIComponent(symbol) }, "前往交易页重核"));
           }
@@ -171,7 +172,7 @@ export function sourceDraft(api, symbol, sourceId, book = "real", onPublished) {
       });
       updateApprovals();
       editor.replaceChildren(el("h3", {}, "交易档案与预案草稿"),
-        el("p", {}, symbol + " · 来源 " + id), researchContext(view), fields, generated,
+        el("p", {"data-source-result":id}, symbol + " · 依据所选研究"), researchContext(view), fields, generated,
         dossier.element, el("h4", {}, "主观预案"), subject.element,
         el("h4", {}, "持仓影响试算"), trial,
         el("div", { class: "actions" }, button("刷新试算", refreshTrial), button("保存草稿", () => save("both")),

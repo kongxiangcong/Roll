@@ -8,12 +8,33 @@ from itertools import groupby
 from roll.market.calendar import extended_sessions, is_session, latest_session, SSE_HISTORICAL_HOLIDAYS
 from roll.v3.industry_sources import _full_bar
 from roll.v3.market import DEFAULT_SOURCE_PRIORITY, LIVE_RUN, _SCHEMA, _choose, utc_timestamp
-from roll.v3.overview import BENCHMARK_SYMBOL, market_trade_dates
+from roll.v3.overview import BENCHMARK_SYMBOL, latest_visible_bar, market_trade_dates
 from roll.v3.storage import database, ensure_schema, instant
 
 
 INDUSTRY_SERIES = "industry_index"
-TREND_SESSIONS = 20
+TREND_SESSIONS = 42
+BENCHMARKS = {"000300.SH": "沪深 300", "000016.SH": "上证 50", "000903.SH": "中证 100",
+              "000852.SH": "中证 1000", "000905.SH": "中证 500", "000510.SH": "中证 A500",
+              "399006.SZ": "创业板指", "000688.SH": "科创 50"}
+
+
+def benchmark_closes(db, sessions, cutoff):
+    result = {}
+    for symbol, name in BENCHMARKS.items():
+        versions = db.execute("""SELECT * FROM observation WHERE series='daily_bar' AND symbol=?
+            AND item_id='' AND trade_date BETWEEN ? AND ? ORDER BY trade_date, seq DESC""",
+                              (symbol, sessions[0], sessions[-1]))
+        closes = {}
+        for day, rows in groupby(versions, lambda row: row["trade_date"]):
+            payload = latest_visible_bar(rows, cutoff)
+            if not payload:
+                continue
+            close = _decimal(payload.get("close"), positive=True)
+            if close and payload.get("trading_status") != "suspended":
+                closes[day] = float(close)
+        result[symbol] = {"name": name, "closes": closes}
+    return result
 MIN_CALENDAR_DAY = date(min(SSE_HISTORICAL_HOLIDAYS), 1, 1)
 
 
@@ -189,6 +210,7 @@ def build_industry_report(data_dir, *, trade_date=None, as_of=None):
             raise ValueError("请选择已收盘的交易日")
         identities = list(_active_industries(db, day, cutoff))
         sessions = _recent_sessions(selected, extension)
+        result["benchmarks"] = benchmark_closes(db, sessions, cutoff)
         symbols = [BENCHMARK_SYMBOL, *(item["symbol"] for item in identities)]
         memberships = defaultdict(set)
         versions = db.execute("""SELECT * FROM observation WHERE series='industry_membership' AND trade_date<=?

@@ -1,7 +1,10 @@
 import json
+import sys
 from pathlib import Path
 
 import pytest
+
+from cli_fixture import install_python_command
 
 from roll.v3.research_scenarios import SCENARIOS, ScenarioReply
 from test_v3_codex_research import install_cli
@@ -81,7 +84,7 @@ def test_codex_runs_one_frozen_scenario_in_isolated_work_directory(tmp_path, mon
     assert schema == strict_output_schema(ScenarioReply.model_json_schema()) and model == result["executor_model_id"]
     assert "hypothesis_ids" in schema["$defs"]["Finding"]["required"]
     receipt = service.attempt(result["attempt_id"])
-    assert receipt["cli_version"] == "codex-cli 0.172.0"
+    assert receipt["cli_version"] == "codex-cli 0.174.0-alpha.17"
     assert json.loads((tmp_path / receipt["input_ref"]).read_bytes())["public_input"] == public
     assert service.replay(result["result_id"])["raw_reply"]["hypotheses"][0]["depends_on"][-1] == "unknown:tag"
 
@@ -97,7 +100,7 @@ credential_env = "MODEL_KEY"
 """)
     capture = tmp_path / "acp-transport.json"
     docker = tmp_path / "docker"
-    docker.write_text(f"""#!/usr/bin/python3
+    install_python_command(docker, f"""#!/usr/bin/python3
 import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
@@ -133,13 +136,13 @@ Path({str(capture)!r}).write_text(json.dumps([str(Path.cwd()), instructions, jso
 emit(method="session/update", params=dict(sessionId="s",update=dict(sessionUpdate="agent_message_chunk",content=dict(type="text", text=json.dumps(reply)))))
 emit(id=msg["id"],result=dict(stopReason="end_turn"))
 """)
-    docker.chmod(0o700)
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv("MODEL_KEY", "synthetic")
     monkeypatch.setenv("OTHER_KEY", "excluded")
     return capture
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="ACP container cleanup requires the Linux supervisor")
 def test_acp_executes_one_prompt_with_configured_model_and_private_environment(tmp_path, monkeypatch):
     capture = install_scenario_acp(tmp_path, monkeypatch)
     service = ResearchService(tmp_path, provider=lambda _: {"observations": [index_observation()]})
@@ -152,6 +155,7 @@ def test_acp_executes_one_prompt_with_configured_model_and_private_environment(t
     assert result["executor_model_id"] == "fixture-model-1" and service.replay(result["result_id"]) == result
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux fork and /proc process-tree verification")
 @pytest.mark.parametrize("stop", ["timeout", "cancel", "restart"])
 def test_stopped_process_tree_retries_its_frozen_attempt(tmp_path, monkeypatch, stop):
     import multiprocessing
@@ -213,7 +217,8 @@ Path(sys.argv[sys.argv.index("--output-last-message")+1]).write_text(json.dumps(
     assert service.sync_log()[-1]["decision_reason"] == "retry_frozen"
 
 
-@pytest.mark.parametrize("adapter", ["offline", "codex", "acp"])
+@pytest.mark.parametrize("adapter", ["offline", "codex", pytest.param("acp", marks=pytest.mark.skipif(
+    sys.platform != "linux", reason="ACP container cleanup requires the Linux supervisor"))])
 def test_adapters_accept_and_reject_same_scenario_reply(tmp_path, monkeypatch, adapter):
     from roll.v3.research_scenarios import OfflineExecutor
 

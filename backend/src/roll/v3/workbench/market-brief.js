@@ -1,3 +1,4 @@
+import { gap } from "./comparisons.js";
 import { researchAction, followupPanel } from "./research-followups.js";
 import { researchHistory } from "./research-history.js";
 import { attemptSubscription } from "./research-subscription.js";
@@ -45,15 +46,15 @@ function details(label, ...content) {
 }
 
 function gapList(result) {
-  return details(result.status === "insufficient_evidence" ? "资料待补" : "缺项部分结论",
+  return details("未取得 · " + result.gaps.length + " 项",
     el("ul", {}, result.gaps.map(gap => el("li", {}, el("strong", {}, gap.question + " · " + (reasons[gap.reason] || gap.reason)),
-      el("p", {}, gap.required_evidence)))));
+      el("p", {}, (gap.blocking ? "阻断该项判断 · " :  "非阻断 · ") + gap.required_evidence)))));
 }
 
 function versionChange(result, previous) {
   const diff = result.payload.diff_from_previous;
   if (!result.parent_result_id) return details("首版，无上版", "本版为首次研究。");
-  return details("相对上版变化", el("p", {}, "上版判断 · " + (previous?.payload.headline || result.parent_result_id)),
+  return details("相对上版变化", el("p", {}, "上版判断 · " + (previous?.payload.headline || "未取得")),
     el("p", {}, "本次变化 · " + (diff?.changed_points.join("；") || "已重新核验本版依据")),
     el("p", {}, "保留依据 · " + (diff?.unchanged_points.join("；") || "回包未单列保留项")));
 }
@@ -63,11 +64,10 @@ function columnView(scenario, layer, today, historical = false) {
   const result = insufficient || current;
   const card = el("article", { class: "card brief-column", "data-scenario": scenario, "data-result-id": result?.result_id },
     el("h3", {}, titles[scenario]));
-  if (check) card.append(el("p", { class: "muted" }, "检查时间 " + check.request.requested_at.replace("T", " ").slice(0, 19)));
   if (attempt) card.append(el("p", { role: "status" }, current ? "正在基于今日数据更新…" : "首研进行中…"));
   if (terminal[check?.attempt_status]) card.append(el("p", {}, terminal[check.attempt_status] + " · " + (check.error || "可重新发起")));
   if (!result) {
-    if (!attempt) card.append(el("p", { class: "muted" }, "尚无已交付结论"));
+    if (!attempt) card.append(gap("本期限研判", "暂时无法显示该期限结论", "生成市场研判并补齐所列材料。"));
     return card;
   }
   const reused = ["reused", "fetch_failed"].includes(check?.decision_reason);
@@ -79,7 +79,7 @@ function columnView(scenario, layer, today, historical = false) {
     card.append(el("ul", { class: "brief-readings" }, marketReadings(scenario, result.precomputed_metrics).map(text => el("li", {}, text))));
     const findings = result.payload.findings;
     if (findings.length) card.append(el("p", {}, (findings.find(f => f.kind === "interpretation") || findings[0]).statement));
-    card.append(versionChange(result, previous));
+    card.append(details("看全文", ...findings.map(f => el("p", {}, f.statement)), versionChange(result, previous)));
   }
   if (result.gaps.length) card.append(gapList(result));
   if (check?.decision_reason === "fetch_failed") card.append(el("p", {}, check.gaps.map(g => g.required_evidence).join("；")));
@@ -96,7 +96,7 @@ export function marketBrief(api) {
   const questions = followupPanel(api, refresh, err => showError(err));
   const action = researchAction(api, target, "生成 / 更新市场研判", refresh, showError);
   const root = el("section", { class: "market-brief stack", "aria-label": "市场环境简报" },
-    el("div", { class: "card-head" }, el("h2", { class: "card-title" }, "市场环境简报"), action.form), message, grid, comparison, questions.root);
+    message, grid, el("div",{class:"actions"}, details("跨周期依据对照", comparison), action.form), questions.root);
   let request = 0;
 
   const cards = new Map();

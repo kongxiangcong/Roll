@@ -55,14 +55,14 @@ def test_cash_reserve_recheck_offline(tmp_path, clock, monkeypatch, offline_host
             page.get_by_role("button", name="保存预算并重算").click()
         changed = {p["symbol"]: p for p in saved.value.json()["decision"]["plans"]}
         assert set(changed) == {SYMBOL, other["symbol"]}
-        other_card = page.get_by_role("region", name="已落账修订").filter(has_text=other["plan_id"])
-        expect(other_card).to_contain_text(changed[other["symbol"]]["plan_id"])
+        other_card = page.locator(f'[data-previous-plan="{other["plan_id"]}"]')
+        expect(other_card).to_have_attribute("data-plan-id", changed[other["symbol"]]["plan_id"])
         expect(other_card.get_by_role("row", name="股数").get_by_role("cell")).to_have_text(["0", "0"])
-        revision = page.get_by_role("region", name="已落账修订").filter(has_text=before["plan_id"])
+        revision = page.locator(f'[data-previous-plan="{before["plan_id"]}"]')
         expect(revision).to_contain_text("研究约束未变")
         after = next(p for p in api.get("/api/plans").json() if p["symbol"] == SYMBOL)
         assert after["replaces_plan_id"] == before["plan_id"]
-        expect(revision).to_contain_text(before["plan_id"] + " → " + after["plan_id"])
+        expect(revision).to_have_attribute("data-plan-id", after["plan_id"])
         expect(revision).to_contain_text("现金预留 · 0 → 1500")
         expect(revision.get_by_role("row", name="股数").get_by_role("cell")).to_have_text(["100", "0"])
         expect(page.get_by_role("button", name="确认 " + SYMBOL)).to_be_disabled()

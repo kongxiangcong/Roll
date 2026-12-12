@@ -124,19 +124,20 @@ def test_workbench_displays_recorded_pair_alongside_independent_preview(tmp_path
         clock[0] = "2026-11-27T17:01:00+08:00"
         publish(tmp_path, "revised", "watch", valid_until="2026-12-25T00:00:00+08:00")
         recheck.click()
-        expect(card).to_contain_text("revised")
+        expect(card).to_have_attribute("data-previous-plan", old["plan_id"])
         new, = client.get("/api/plans").json()
-        for value in (old["plan_id"], new["plan_id"], "intact", "watch", "来源缺失",
-                      new["revision_comparison"]["current"]["research"]["valid_until"]):
+        assert new["dossier_version"] == "revised"
+        expect(card).to_have_attribute("data-plan-id", new["plan_id"])
+        for value in ("intact", "watch", new["revision_comparison"]["current"]["research"]["valid_until"]):
             expect(card).to_contain_text(value)
-        expect(card.get_by_role("row", name="预算版本").get_by_role("cell")).to_have_text(
-            [old["budget_id"], new["budget_id"]])
+        for plan in (old, new):
+            assert plan["revision_comparison"]["current"]["budget_id"] == plan["budget_id"]
         for name, plan in [("复算前版", old), ("复算本版", new)]:
             card.get_by_role("button", name=name).click()
             expect(card).to_contain_text(f"复算一致 · {plan['action']} · {plan['quantity']} 股")
         page.get_by_role("button", name="独立试算").click()
         expect(page.get_by_text("独立试算预览", exact=False)).to_be_visible()
-        expect(card).to_contain_text(new["plan_id"])
+        expect(card).to_have_attribute("data-plan-id", new["plan_id"])
 
 
 def test_recheck_of_pre_stage_b_plan_uses_its_frozen_budget(tmp_path, clock):

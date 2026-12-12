@@ -2,12 +2,13 @@
 from datetime import date, time, timedelta
 from decimal import Decimal, InvalidOperation
 from itertools import groupby
+import json
 import math
 
 from roll.market.calendar import extended_sessions, is_session, latest_session, lookback_sessions
 from roll.v3.etf_observations import ETF_SELECTION_RULES
 from roll.v3.account import DEFAULT_BOOK_ROLES, AccountLedger
-from roll.v3.market import DEFAULT_SOURCE_PRIORITY, LIVE_RUN, _SCHEMA as MARKET_SCHEMA, _choose, utc_timestamp
+from roll.v3.market import DEFAULT_SOURCE_PRIORITY, LIVE_RUN, _SCHEMA as MARKET_SCHEMA, _choose, _visible_at, utc_timestamp
 from roll.v3.native_sync import NativeSyncRunner
 from roll.v3.market_sources import INDUSTRY_PROXY, sync_daily_market
 from roll.v3.plan import PlanLedger
@@ -32,6 +33,15 @@ def _dec(value):
     return num if num.is_finite() else None
 
 
+def latest_visible_bar(rows, cutoff):
+    """Keep the last eligible revision of the session, including a withdrawal."""
+    visible = (row for row in rows if (at := _visible_at(row, {"use_mode": LIVE_RUN})) and at <= cutoff)
+    row = max(visible, key=lambda item: item["seq"], default=None)
+    if not row or row["withdrawn"] or row["quality"] != "usable":
+        return None
+    return json.loads(row["payload"])
+
+
 def _latest_bars(db, symbol, *, end, cutoff, limit=70):
     rows = db.execute(
         """SELECT * FROM observation
@@ -42,10 +52,13 @@ def _latest_bars(db, symbol, *, end, cutoff, limit=70):
     policy = {"use_mode": LIVE_RUN, "source_priority": DEFAULT_SOURCE_PRIORITY}
     bars = []
     for day, versions in groupby(rows, key=lambda row: row["trade_date"]):
-        chosen, _ = _choose(list(versions), policy, cutoff)
-        if not chosen:
+        if symbol == BENCHMARK_SYMBOL:
+            payload = latest_visible_bar(versions, cutoff)
+        else:
+            chosen, _ = _choose(list(versions), policy, cutoff)
+            payload = chosen["payload"] if chosen else None
+        if not payload or payload.get("trading_status") == "suspended":
             continue
-        payload = chosen["payload"]
         close = _dec(payload.get("close"))
         if close is None or close <= 0:
             continue
@@ -89,7 +102,7 @@ def _series_metrics(bars):
 
     mdd_60d = None
     window = closes[-60:]
-    if len(window) >= 2:
+    if len(window) == 60:
         peak = window[0]
         worst = 0.0
         for price in window:
@@ -178,7 +191,11 @@ def tracked_symbols(data_dir, *, book_id="real", as_of=None):
 
 
 def _market_metrics(db, symbols, *, end, cutoff):
-    return {symbol: _series_metrics(_latest_bars(db, symbol, end=end, cutoff=cutoff)) for symbol in symbols}
+    result = {}
+    for symbol in symbols:
+        bars = _latest_bars(db, symbol, end=end, cutoff=cutoff)
+        result[symbol] = {**_series_metrics(bars), "closes": {bar["trade_date"]: bar["close"] for bar in bars}}
+    return result
 
 
 def _industry_comparisons(db, symbols, day, cutoff):
@@ -379,10 +396,12 @@ def _watchlist_rows(data_dir, *, book_id, cutoff_iso, watch_map, ordered_symbols
         strategies = registry.for_symbol(symbol, cutoff_iso, include_ineligible=True)
         admitted = [s for s in strategies if s["production_eligible"]]
         accepted = [s for s in strategies if s["status"] == "accepted"]
-        rel_bench = (
-            (m["return_20d"] - benchmark_metrics["return_20d"])
-            if (m["return_20d"] is not None and benchmark_metrics["return_20d"] is not None) else None
-        )
+        stock, benchmark = m["closes"], benchmark_metrics["closes"]
+        common = sorted(stock.keys() & benchmark.keys())
+        rel_bench = None
+        if len(common) >= 21:
+            start, end = common[-21], common[-1]
+            rel_bench = stock[end] / stock[start] - benchmark[end] / benchmark[start]
         watchlist_rows.append({
             "symbol": symbol,
             "name": display_name(symbol, watch_map.get(symbol)),
@@ -448,12 +467,15 @@ def build_market_watchlist(data_dir, *, book_id="real", trade_date=None, as_of=N
             if trade_date and trade_date != end else current
         )
 
+        from roll.v3.industry import benchmark_closes
+        benchmarks = benchmark_closes(db, [str(date.fromisoformat(observed_day) - timedelta(days=120)), observed_day],
+                                      cutoff_iso) if observed_day else {}
         comparisons = _industry_comparisons(db, symbols, observed_day, cutoff_iso)
 
     account_summary, holdings = _account_summary(account, book_id, cutoff, watch_map, current)
     positions = _position_data(symbols, account_summary, holdings, current)
     return {
-        "trade_date": observed_day,
+        "trade_date": observed_day, "benchmarks": benchmarks,
         "watchlist_as_of": utc_timestamp(now),
         "account_as_of": account.effective_at if account else None,
         "book_id": book_id,

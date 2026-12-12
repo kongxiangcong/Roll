@@ -187,15 +187,23 @@ def test_disclosed_history_uses_each_days_available_membership(tmp_path):
     assert (week['valid_count'], week['expected_count']) == (1, 1)
 
 
-def test_etf_workbench_and_cli_replay_registered_calendar_sessions(tmp_path):
+def test_etf_workbench_and_cli_replay_registered_calendar_sessions(tmp_path, monkeypatch):
     import sqlite3
+    from datetime import datetime
 
     previous, day, clock = '2026-12-31', '2027-01-04', '2027-01-04T18:00:00+08:00'
+
+    class ImportClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.fromisoformat(clock).astimezone(tz)
+
+    monkeypatch.setattr('roll.v3.market_cli.datetime', ImportClock)
     with sqlite3.connect(tmp_path / 'roll-v3.sqlite3') as db:
         db.execute('CREATE TABLE market_inputs (series, symbol, trade_date)')
         db.execute("INSERT INTO market_inputs VALUES ('calendar', 'CN', ?)", (day,))
     _import(tmp_path, [
-        _etf('510050.SH', 'etf_shares', previous, '100'),
+        _etf('510050.SH', 'etf_shares', previous, '100', received_at=clock),
         _etf('510050.SH', 'etf_shares', day, '130', received_at=clock),
         _etf('510050.SH', 'etf_nav', day, '2', received_at=clock),
     ])

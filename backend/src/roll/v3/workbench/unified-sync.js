@@ -28,8 +28,7 @@ export function mountSync({ api, notify, refreshReports, formatTime, etfView }) 
       const pending = jobs.filter((_, index) => states[index].status === "running");
       if (previouslyRunning.some(job => !pending.includes(job))) refresh();
       const errors = states.filter(result => result.error).map(result => result.error);
-      status.title = [...states.filter(result => result.last_synced_at).map(result => formatTime(result.last_synced_at)),
-        ...errors].join(" · ");
+      status.title = errors.join(" · ");
       if (pending.length) {
         paint("行情后台刷新中", true);
         setTimeout(() => nativeStatus(version, jobs, pending), 800);
@@ -78,7 +77,7 @@ export function mountSync({ api, notify, refreshReports, formatTime, etfView }) 
       updateReminders(receipt);
       paint("报表已更新");
       refreshHistory();
-      status.title = formatTime(receipt.as_of);
+      status.title = "";
       refresh();
       if (receipt.acquisition) publicStatus(version, receipt.request_id);
       const jobs = Object.keys(endpoints).filter(job => receipt[job]);
@@ -110,7 +109,7 @@ function syncHistory(api, formatTime) {
       if (selector.value !== id) return;
       const checks = [...Object.values(receipt.layers), ...(receipt.subsequent_checks || [])];
       log.replaceChildren(...checks.map(item => el("p", {},
-        el("strong", {}, horizons[item.scenario_id] + " · "), formatTime(item.request.as_of) + " · ", reasons[item.decision_reason] || item.decision_reason,
+        el("strong", {}, horizons[item.scenario_id] + " · "), reasons[item.decision_reason] || item.decision_reason,
         " · 依据 " + (item.basis_date || "缺失"), ...(item.changed_points || []).map(point => el("small", {}, point)))));
     } catch (err) { if (selector.value === id) log.textContent = err.message; }
   }
@@ -120,7 +119,7 @@ function syncHistory(api, formatTime) {
     try {
       const records = await api("/api/research/sync");
       selector.replaceChildren(...records.map(r => el("option", { value: r.request_id },
-        formatTime(r.as_of) + " · " + r.request_id)));
+        r.as_of.slice(0,10) + " · 同步检查")));
       await load();
     } catch (err) { log.textContent = err.message; }
   }

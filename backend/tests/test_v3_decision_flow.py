@@ -223,7 +223,7 @@ def test_distant_last_mark_survives_removal_and_counts_in_limits(tmp_path, clock
         dict(series="daily_bar", symbol=SYMBOL, trade_date=old, source="fixture", received_at=old+"T16:00:00+08:00",
              payload={"close": 10, "trading_status": "trading"}),
         dict(series="industry_membership", symbol=SYMBOL, trade_date=old, source="fixture",
-             received_at=old+"T16:00:00+08:00", payload=dict(index_symbol="801050.SI", effective_start=old,
+             received_at=old+"T16:00:00+08:00", payload=dict(index_symbol="801050.SI", level=1, effective_start=old,
                                                              effective_end="2027-01-01"))])
     remove_watchlist(tmp_path, SYMBOL)
     trial, = generate_plans(tmp_path, compare=True, publish=False)["plans"]

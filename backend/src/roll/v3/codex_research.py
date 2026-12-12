@@ -1,4 +1,4 @@
-"""Version-pinned native Codex adapter."""
+"""Native Codex research adapter."""
 import json
 import os
 import platform
@@ -44,9 +44,8 @@ class CodexExecutor(ResearchHarness):
             executable = str(Path(executable).resolve())
             version = run_process([executable, "--version"], cwd=work, env=env)
             actual = version.stdout.decode(errors="replace").strip()
-            expected = "0.173.0-alpha.4.1" if windows else "0.172.0"
-            if version.returncode or actual != f"codex-cli {expected}":
-                raise HarnessFailure("configuration", f"该权限配置要求 codex-cli {expected}")
+            if version.returncode or not actual:
+                raise HarnessFailure("configuration", "无法读取 Codex CLI 版本")
             receipt["cli_version"] = actual
             if not windows and (platform.system() != "Linux" or platform.machine() != "x86_64"):
                 raise HarnessFailure("configuration", "当前研究执行器支持 Windows 和 x86_64 Linux")

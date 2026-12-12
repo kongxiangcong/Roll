@@ -75,7 +75,7 @@ def test_market_and_overview_share_delivered_readings_changes_and_basis_gaps(tmp
     app = create_app(tmp_path, research_provider=lambda _: {"observations": rows}, scenario_executor=engine,
                      clock=lambda: day + "T21:00:00+08:00")
     with workbench_browser(app) as (page, client):
-        page.goto("http://roll.test/#market/etf")
+        page.goto("http://roll.test/#overview")
         page.get_by_role("button", name="生成 / 更新市场研判").click(timeout=3000)
         columns = page.locator(".market-brief [data-result-id]")
         expect(columns).to_have_count(3)
@@ -84,11 +84,12 @@ def test_market_and_overview_share_delivered_readings_changes_and_basis_gaps(tmp
         expect(columns.nth(1)).to_contain_text("传导待核验")
         expect(columns.nth(2)).to_contain_text("有效 2 / 3 家")
         expect(columns.nth(2)).to_contain_text("2.00 个百分点")
-        columns.nth(1).get_by_text("缺项部分结论").click()
+        columns.nth(1).locator("summary").filter(has_text="未取得").click()
         expect(columns.nth(1)).to_contain_text("口径断点")
         expect(columns.nth(1)).to_contain_text("同口径的可比 M1")
         expect(page.locator(".brief-comparison")).to_contain_text("2024-12-01")
-        page.get_by_role("link", name="首页", exact=True).click()
+        page.get_by_role("navigation", name="主导航").get_by_role("link", name="市场").click()
+        page.get_by_role("link", name="今日", exact=True).click()
         expect(page.get_by_text("盘后待办", exact=True)).to_be_visible()
         expect(columns).to_have_count(3)
         assert columns.evaluate_all("(nodes) => nodes.map(n => n.dataset.resultId)") == ids

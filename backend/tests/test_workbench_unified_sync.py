@@ -140,10 +140,11 @@ def test_credit_sync_keeps_old_brief_and_ledger_usable_during_execution(tmp_path
             expect(mid).to_contain_text("11%")
             assert client.get("/api/market/watchlist").json()["rows"]
             assert client.get("/api/market/industry").is_success and client.get("/api/market/etf").is_success
-            page.get_by_role("link", name="交易与复盘", exact=True).click()
+            page.get_by_role("link", name="研究与决策", exact=True).click()
+            page.locator(".stages a").filter(has_text="决策与执行").click()
             page.get_by_text("录入委托、成交或撤销确认").click()
             page.get_by_label("录入类型").select_option("BUY")
-            page.get_by_label("下单计划版本").fill("")
+            page.get_by_label("下单时的计划").select_option("")
             page.get_by_label("券商流水标识").fill("before-release")
             page.get_by_label("发生时间").fill(DECISION)
             page.get_by_label("实际股数").fill("100")
@@ -151,13 +152,14 @@ def test_credit_sync_keeps_old_brief_and_ledger_usable_during_execution(tmp_path
             page.get_by_role("button", name="保存账户事实").click()
             expect(page.locator("#toast")).to_contain_text("已登记")
             assert client.get("/api/account").json()["cash"] == "1100"
+            page.locator(".stages a").filter(has_text="复盘").click()
             page.get_by_placeholder("说明（未执行/拒绝必填）").fill("中期更新期间核对")
             page.get_by_role("button", name="保存结果").click()
             expect(page.locator("#toast")).to_contain_text("已记录实际结果")
             assert client.get("/api/reviews/" + registration["registration_id"]).json()["plans"][0]["actual"]["status"] == "CONFIRMED"
         finally:
             engine.release.set()
-        page.get_by_role("link", name="首页", exact=True).click()
+        page.get_by_role("link", name="今日", exact=True).click()
         expect(mid).not_to_have_attribute("data-result-id", old["result_id"])
         expect(mid).to_contain_text("15%")
         page.reload()

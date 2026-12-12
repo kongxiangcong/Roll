@@ -4,6 +4,8 @@ import sys
 
 import pytest
 
+from cli_fixture import install_python_command
+
 from test_v3_research_tasks import material_file, snapshot, start, task_cli
 
 
@@ -59,29 +61,38 @@ def test_windows_cancellation_kills_descendant(tmp_path):
             kernel.CloseHandle(handle)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows locks the current directory of a process")
+def test_runtime_cleanup_preserves_timeout_while_directory_is_released(tmp_path):
+    import subprocess
+    from contextlib import ExitStack
+    from roll.v3.research_harness import runtime_directory
+
+    attempt = "attempt-timeout"
+    (tmp_path / "research-attempts" / attempt).mkdir(parents=True)
+    with ExitStack() as children, pytest.raises(TimeoutError, match="assistant timeout"):
+        with runtime_directory(tmp_path, attempt) as work:
+            script = "import sys, time; print('ready', flush=True); sys.stdin.readline(); time.sleep(.25)"
+            holder = children.enter_context(subprocess.Popen(
+                [sys.executable, "-c", script], cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            ))
+            assert holder.stdout.readline().strip() == "ready"
+            holder.stdin.close()
+            raise TimeoutError("assistant timeout")
+    assert not work.exists()
+
+
 def install_cli(tmp_path, monkeypatch, body):
     executable = tmp_path / "bin" / ("codex.exe" if os.name == "nt" else "codex")
-    first_install = not executable.exists()
     executable.parent.mkdir(exist_ok=True)
-    executable.write_text("""#!/usr/bin/python3
+    install_python_command(executable, """#!/usr/bin/python3
 import json, sys
 from pathlib import Path
 if "--version" in sys.argv:
-    print("codex-cli 0.173.0-alpha.4.1" if sys.platform == "win32" else "codex-cli 0.172.0")
+    print("codex-cli 0.174.0-alpha.17")
 elif "debug" in sys.argv:
     print(json.dumps({"models": [{"slug":"gpt-6.2-astra"}]}))
 else:
-""" + "\n".join("    " + line for line in body.splitlines()) + "\n", encoding="utf-8")
-    if os.name == "nt" and first_install:
-        # Windows does not execute shebang scripts directly.
-        from roll.v3 import windows_research_process
-        native = windows_research_process.run_windows
-
-        def run_fixture(argv, **kwargs):
-            return native([sys.executable, "-X", "utf8", *argv], **kwargs)
-
-        monkeypatch.setattr(windows_research_process, "run_windows", run_fixture)
-    executable.chmod(0o700)
+""" + "\n".join("    " + line for line in body.splitlines()) + "\n")
     monkeypatch.setenv("PATH", str(executable.parent))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "empty-home"))
     monkeypatch.setenv("CODEX_API_KEY", "synthetic-probe-key")
@@ -98,7 +109,7 @@ print("synthetic-probe-key", file=sys.stderr)
     assert receipt["status"] == "blocked", receipt
     assert receipt["gaps"] == [{"reason": "缺少同期对照", "required_evidence": "上期现金流", "blocking": True}]
     assert receipt["exit_code"] == 0
-    assert receipt["cli_version"] == ("codex-cli 0.173.0-alpha.4.1" if os.name == "nt" else "codex-cli 0.172.0")
+    assert receipt["cli_version"] == "codex-cli 0.174.0-alpha.17"
     assert receipt["draft_version"] is None
     log = (tmp_path / receipt["log_ref"]).read_text(encoding="utf-8")
     assert "synthetic-probe-key" not in log and "synthetic-probe-key" not in str(receipt)

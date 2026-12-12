@@ -20,7 +20,7 @@ uv run --project backend --locked roll serve
 
 ## 同步与研究
 
-选择 Codex 研究助手后，使用的模型为 `gpt-6.2-astra`。Windows 原生执行使用 PATH 中的 `codex.exe`，当前适配版本为 `codex-cli 0.173.0-alpha.4.1`。可在 PowerShell 运行 `codex.exe --version` 核对。执行器支持本机 Codex 的 ChatGPT 登录，也可读取 `CODEX_API_KEY` 或 `OPENAI_API_KEY`。
+选择 Codex 研究助手后，使用的模型为 `gpt-6.2-astra`。Windows 原生执行使用 PATH 中的 `codex.exe`，执行回执记录实际 CLI 版本。可在 PowerShell 运行 `codex.exe --version` 核对。执行器支持本机 Codex 的 ChatGPT 登录，也可读取 `CODEX_API_KEY` 或 `OPENAI_API_KEY`。
 
 ```sh
 roll market sync 600362.SH 000300.SH 512400.SH --start 2020-01-02

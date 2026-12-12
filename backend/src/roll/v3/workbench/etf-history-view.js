@@ -1,3 +1,4 @@
+import { comparisonRows, gap } from "./comparisons.js";
 import { el, marketTable } from "./market-view.js";
 
 const WINDOW_NAMES = {
@@ -252,6 +253,29 @@ function renderTimeline(report, days, themeState, select) {
   );
 }
 
+function recentGroupFlows(history, groups, themeState) {
+  const panel = el("section", {class:"stack", "aria-label":"宽基 ETF 分组资金流"});
+  const dates = Object.keys(history.recent_groups || {}).sort();
+  function draw(size) {
+    themeState.flowWindow = size;
+    const window = dates.slice(-size);
+    const rows = groups.map(group => {
+      const points = window.map(day => history.recent_groups[day][group.index_code]);
+      const complete = points.length === size && points.every(p => p?.flow_status === "complete" && p.flow_cny != null);
+      return {name: group.group_name, total: complete ? points.reduce((sum,p) => sum + Number(p.flow_cny),0)/1e8 : null};
+    }).sort((a,b) => (b.total ?? -Infinity) - (a.total ?? -Infinity));
+    panel.replaceChildren(el("div", {class:"card-head"}, el("h2", {}, "宽基 ETF 分组资金流"),
+      el("div", {class:"actions"}, [1,5,18].map(n => el("button", {type:"button", class:"btn btn-sm",
+        "aria-pressed":String(n === size), onclick:() => draw(n)}, n + " 日")))),
+      el("small", {}, "估算净申赎 · 亿元 · " + (window[0] || "未取得") + " 至 " + history.trade_date),
+      comparisonRows(rows.map(r => ({label:r.name, actual:r.total})), false,
+        value => value == null ? "未取得" : value.toFixed(2)),
+      ...(rows.some(r => r.total == null) ? [gap("分组资金流", "完整区间累计待补", "同步前一交易日份额、当日份额和单位净值。")] : []));
+  }
+  draw(themeState.flowWindow || 5);
+  return panel;
+}
+
 export function createEtfHistory(report, { api, themeState, selectTradeDate }, membership) {
   const node = el("section", { class: "card stack etf-history", "aria-label": "ETF 历史报表" });
   let request = 0;
@@ -269,11 +293,11 @@ export function createEtfHistory(report, { api, themeState, selectTradeDate }, m
     const scope = history.symbol ? `${history.fund_name}（${history.symbol}）` : history.group_name || "全部指数";
     const listing = history.listing_date ? (history.trade_date < history.listing_date
       ? ` · 尚未上市（${history.listing_date} 起）` : ` · ${history.listing_date} 上市`) : "";
-    node.replaceChildren(
+    const body = el("div", {class:"stack"},
       el("div", { class: "stack etf-history-heading" },
         el("h2", { class: "card-title" }, "历史报表"),
         el("p", { class: "card-sub" },
-          `${scope} · ${history.basket.version} · ${history.basket.history_label || "按固定名单回看"}${listing}`),
+          `${scope} · ${history.basket.history_label || "按固定名单回看"}${listing}`),
         el("p", { class: "card-sub" }, "累计估算净申赎（亿元） · 覆盖按可算 / 应有基金日"),
       ),
       renderWindows(history.windows, key, selected => {
@@ -285,6 +309,8 @@ export function createEtfHistory(report, { api, themeState, selectTradeDate }, m
         selectTradeDate(day, { preserveEtfReport: Boolean(report.report_id) });
       }),
     );
+    node.replaceChildren(!history.index_code && membership === "fixed"
+      ? el("div", {class:"grid-split"}, recentGroupFlows(history, report.groups, themeState), body) : body);
     if (focusWindow) node.querySelector('.etf-history-window[aria-pressed="true"]')?.focus({ preventScroll: true });
   }
 
