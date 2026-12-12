@@ -1,12 +1,14 @@
 """Historical SW industry evidence and stock-specific announcement acquisition."""
 from datetime import date, timedelta
 import os
+import re
 
 import httpx
 
 from roll.market.calendar import lookback_sessions
 from roll.v3.industry_sources import CLASSIFICATION, CLASSIFICATION_REF, _pages, _sw_data, shenwan_failure
 from roll.v3.public_disclosure import DisclosureChallenge, disclosures, missing_segment_fields
+from roll.v3.public_fetch import PublicFetch
 from roll.v3.storage import timestamp
 
 HISTORY = "https://api.tushare.pro"
@@ -165,6 +167,7 @@ def collect_stock(request, *, client, clock, data_dir):
             break
     targets = []
     body = request["target_type"] == "stock" and (
+        request.get("disclosures_only") or
         "stock:financial_disclosure" in deps or
         ("industry_membership" in deps and request.get("verification_group") is None))
     if body:
@@ -173,8 +176,10 @@ def collect_stock(request, *, client, clock, data_dir):
         targets = request.get("watch_symbols", ())
     for target in targets:
         docs = []
+        fetch = PublicFetch(data_dir, client, clock, symbol=target)
+        reader = client if request.get("verification_group") else fetch
         try:
-            docs.extend(disclosures(client, request, target, clock=clock, body=body))
+            docs.extend(disclosures(reader, request, target, clock=clock, body=body))
         except SOURCE_ERRORS as error:
             failure("stock:financial_disclosure", f"{target} 定期报告目录及分部原表", error)
             if (isinstance(error, DisclosureChallenge) or isinstance(error, httpx.HTTPStatusError)
@@ -183,7 +188,19 @@ def collect_stock(request, *, client, clock, data_dir):
                 break
         if body and (key := os.environ.get("INVESTODAY_API_KEY")):
             from roll.v3.investoday_disclosure import supplement
-            extra, attempts = supplement(client, key, target, request, docs, clock)
+            question = request.get("question") or ""
+            want_products = bool(re.search("分产品|主营产品|产品收入|产品占比", question))
+            want_reports = bool(question or request.get("disclosures_only") or request.get("verification_group"))
+            directories = [d for d in docs if d["kind"] == "directory"]
+            fetch.revision = sorted((doc["document_id"], doc["revision"]) for doc in directories)
+            if (fetch.limit("report") and want_reports) or (fetch.limit("products") and want_products):
+                extra, attempts = supplement(fetch, key, target, request, docs, clock,
+                    reports_needed=want_reports and bool(fetch.limit("report")),
+                    products_needed=want_products and bool(fetch.limit("products")))
+            else:
+                extra, attempts = [], []
+                receipts.append(dict(series="stock:financial_disclosure", source="Investoday",
+                    status="not_requested", requested=False, reason="缺少本次取证需要或费用授权"))
             docs.extend(extra)
             receipts.extend(attempts)
             for attempt in attempts:
@@ -191,6 +208,7 @@ def collect_stock(request, *, client, clock, data_dir):
                     gaps.append(dict(series="stock:financial_disclosure", reason="fetch_failed",
                         required_evidence=f"核验 Investoday {attempt['endpoint']}（{attempt['status']}，"
                         f"HTTP {attempt.get('http_status')}，业务码 {attempt.get('business_code')}）"))
+        receipts.extend(r for r in fetch.receipts if r["source"] != "Investoday")
         materials.extend(docs)
         for doc in docs:
             if (doc["kind"] == "report" and doc["period_date"].endswith(("06-30", "12-31"))

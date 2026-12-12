@@ -90,12 +90,49 @@ from pathlib import Path
 if "--version" in sys.argv:
     print("codex-cli 0.174.0-alpha.17")
 elif "debug" in sys.argv:
-    print(json.dumps({"models": [{"slug":"gpt-6.2-astra"}]}))
+    print(json.dumps({"models": [{"slug":"gpt-6.3-astra"}]}))
 else:
 """ + "\n".join("    " + line for line in body.splitlines()) + "\n")
     monkeypatch.setenv("PATH", str(executable.parent))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "empty-home"))
     monkeypatch.setenv("CODEX_API_KEY", "synthetic-probe-key")
+
+
+@pytest.mark.parametrize("web", [True, False])
+def test_cached_astra_is_pinned_and_restricted(tmp_path, monkeypatch, web):
+    from types import SimpleNamespace
+    from roll.v3.codex_research import configure_model, exec_command
+    from roll.v3.research_scenarios import ScenarioReply
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    bundled = SimpleNamespace(returncode=0, stdout=b'{"models":[{"slug":"other"}]}')
+    cache = tmp_path / "models_cache.json"
+    cache.write_text(json.dumps({"models": [{"slug": "other"}, {"slug": "gpt-6.3-astra",
+                      "multi_agent_version": 2, "experimental_supported_tools": ["shell"]}]}))
+    source = configure_model("codex", tmp_path, {}, lambda *a, **kw: bundled, "", ScenarioReply,
+                             web=web, evidence_ids=["obs-1", "obs-1", "doc-2"])
+    assert source == "cached"
+    schema = json.loads((tmp_path / "response.json").read_text())
+    refs = schema["$defs"]["Finding"]["properties"]["evidence_refs"]
+    assert refs["items"]["enum"] == ["obs-1", "doc-2"]
+    model, = json.loads((tmp_path / "catalog.json").read_text())["models"]
+    cmd = exec_command("codex", tmp_path, web=web)
+    assert model["slug"] == cmd[cmd.index("-m") + 1] == "gpt-6.3-astra"
+    assert model["shell_type"] == "disabled" and not model["experimental_supported_tools"]
+    assert "multi_agent_version" not in model and model["supports_search_tool"] is web
+    assert ('web_search="live"' in cmd) is web
+
+
+def test_missing_target_never_runs_another_model(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from roll.v3.codex_research import configure_model, HarnessFailure
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    bundled = SimpleNamespace(returncode=0, stdout=b'{"models":[{"slug":"other"}]}')
+    (tmp_path / "models_cache.json").write_text("invalid")
+    with pytest.raises(HarnessFailure, match="gpt-6.3-astra"):
+        configure_model("codex", tmp_path, {}, lambda *a, **kw: bundled, "", None)
+    assert not (tmp_path / "catalog.json").exists()
 
 
 def test_codex_gap_retains_diagnostics_without_raw_streams(tmp_path, snapshot, monkeypatch):

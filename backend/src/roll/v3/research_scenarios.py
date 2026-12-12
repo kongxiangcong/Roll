@@ -105,6 +105,7 @@ class OfflineExecutor:
             hypotheses = initial_hypotheses(public)
         elif public["scenario_id"] == "stock_recheck":
             disclosures, hypotheses = stock_recheck(public)
+            hypotheses = [{k: v for k, v in h.items() if k != "role"} for h in hypotheses]
             findings = disclosures + findings
         if is_short and findings:
             findings.append(dict(dimension="参与范围", kind="interpretation",

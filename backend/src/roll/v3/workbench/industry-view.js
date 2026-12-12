@@ -1,5 +1,6 @@
 import { aligned, comparisonRows, gap, percent } from "./comparisons.js";
 import { el, marketMasterDetail, marketTable } from "./market-view.js";
+import {beginResearch} from "./journey.js";
 
 const num = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
 const number = value => value == null ? "—" : num.format(Number(value));
@@ -147,7 +148,7 @@ function detailFor(row, report, points) {
   ];
 }
 
-export async function renderIndustryView({ tradeDate, themeState, api }) {
+export async function renderIndustryView({ tradeDate, themeState, api, bookId }) {
   const report = await api("/api/market/industry", { params: { trade_date: tradeDate } });
   if (!report.groups.length) {
     return el("section", { class: "card" }, el("div", { class: "empty-state" }, `暂无行业行情（${report.trade_date || "暂无交易日"} 缺少可见的一级行业名录）。请先同步数据。`));
@@ -235,11 +236,11 @@ export async function renderIndustryView({ tradeDate, themeState, api }) {
       ...sections,
       el("div", { class: "stack" }, el("strong", {}, "行业内标的"),
         ...(selected.members || []).map(symbol => el("div", { class: "actions" },
-          el("a", { href: "#lab/" + encodeURIComponent(symbol) }, symbol + " · 个股研究"),
+          el("a", { href: "#lab/" + encodeURIComponent(symbol)+"/question" }, symbol + " · 个股研究"),
           el("button", { class: "btn btn-sm", onclick: async e => {
             try {
               await api("/api/watchlist", { method: "POST", body: { symbol } });
-              location.hash = "#lab/" + encodeURIComponent(symbol) + "/research";
+              if (e.target.isConnected) beginResearch(bookId,symbol);
             } catch (err) { e.target.textContent = err.message; }
           } }, "加入观察池并了解这只股票"))),
         !selected.members?.length ? el("span", { class: "muted" }, "本地缺少当日行业成分依据") : null));

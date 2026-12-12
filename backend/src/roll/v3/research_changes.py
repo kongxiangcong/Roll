@@ -14,9 +14,18 @@ def _version(row):
             row.get("approved_window"), row["value"])
 
 
+def _identity(row):
+    key = row["series"], row["period_date"], row.get("symbol")
+    if row["series"] == "industry_membership":
+        value = row["value"]
+        return (*key, value.get("classification"), value.get("level", 2),
+                value.get("index_symbol"), value.get("effective_start"), value.get("effective_end"))
+    return key
+
+
 def input_fingerprint(metrics, rows, gaps, materials):
-    versions = sorted(((r["series"], r["period_date"], _version(r)) for r in rows
-                       if r["series"] != "market:breadth"), key=lambda v: v[:2])
+    versions = sorted(((_identity(r), _version(r)) for r in rows
+                       if r["series"] != "market:breadth"), key=digest)
     breadth = metrics.get("breadth")
     if breadth:
         versions.extend((r["series"], r["period_date"], r["basis_version"], r["source"], r["unit"])
@@ -24,7 +33,11 @@ def input_fingerprint(metrics, rows, gaps, materials):
     if "etf_flow" in metrics:
         # Observation IDs locate the frozen rows. Their content and versions already appear above.
         metrics = {**metrics, "etf_flow": {k: v for k, v in metrics["etf_flow"].items() if k != "source_refs"}}
-    return digest([metrics, versions, sorted(gaps, key=digest), sorted(m["sha256"] for m in materials)])
+    if "memberships" in metrics:
+        metrics = {**metrics, "memberships": sorted(metrics["memberships"], key=digest)}
+    documents = [(m.get("document_id") or m.get("url"), m.get("original_sha256"), m["sha256"])
+                 for m in materials]
+    return digest([metrics, versions, sorted(gaps, key=digest), sorted(documents, key=digest)])
 
 
 def compare(previous, rows, methods, materials):
@@ -33,23 +46,36 @@ def compare(previous, rows, methods, materials):
     changes = [f"{key}: {previous[key]} → {value}" for key, value in methods.items() if previous[key] != value]
     if changes:
         return "method_upgrade_rerun", changes
-    prior = {(r["series"], r["period_date"]): r for r in previous["public_input"]["observations"]}
+    prior = {_identity(r): r for r in previous["public_input"]["observations"]}
     revisions = []
     additions = []
     for row in rows:
-        key = row["series"], row["period_date"]
+        key = _identity(row)
         before = prior.get(key)
         if before and _version(before) != _version(row):
             revisions.append(f"{key[0]} {key[1]} 修订 {before['value']} → {row['value']}，{row['source']} {row['locator']}")
         elif before is None:
             additions.append(f"{key[0]} 新增 {key[1]}，{row['source']} {row['locator']}")
-    previous_materials = {m.get("document_id") or m["url"]: m
-                          for m in previous["public_input"]["materials"]}
+    previous_materials = {}
+    for m in previous["public_input"]["materials"]:
+        previous_materials.setdefault(m.get("document_id") or m["url"], []).append(m)
     for material in materials:
-        before = previous_materials.get(material.get("document_id") or material["url"])
+        candidates = previous_materials.get(material.get("document_id") or material["url"], ())
+        before = max(candidates, key=lambda m: (m["sha256"] == material["sha256"],
+                     m["locator"] == material["locator"], m["source"] == material["source"]), default=None)
         reference = f"{material['source']}《{material['title']}》{material['locator']}"
-        if before and before["sha256"] != material["sha256"]:
-            revisions.append(f"公告更正 {reference}，原文指纹 {before['sha256']} → {material['sha256']}")
+        if before and before.get("original_sha256") and material.get("original_sha256") and (
+                before["original_sha256"] != material["original_sha256"]):
+            revisions.append(f"原件内容变动，待核更正关系 {reference}")
+        elif before and before["source"] != material["source"]:
+            additions.append(f"同一公告来源切换 {before['source']} → {reference}")
+        elif before and before["locator"] != material["locator"]:
+            additions.append(f"同一公告补充定位 {reference}")
+        elif before and before["sha256"] != material["sha256"]:
+            revisions.append(f"同一公告摘录更新 {reference}")
         elif before is None:
-            additions.append(f"新增材料 {reference}")
+            if material.get("correction_of") in previous_materials:
+                revisions.append(f"公告更正 {material['correction_of']} → {reference}")
+            else:
+                additions.append(f"新增材料 {reference}")
     return ("revised_rerun", revisions + additions) if revisions else ("partial_rerun", additions)

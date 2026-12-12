@@ -381,7 +381,7 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
 
     @app.get("/api/overview")
     def overview(book_id: str = "real", as_of: str | None = None, include_watchlist: bool = True):
-        return build_overview(data_dir, book_id=book_id, as_of=as_of, include_watchlist=include_watchlist)
+        return build_overview(data_dir, book_id=book_id, as_of=as_of or clock(), include_watchlist=include_watchlist)
 
     @app.put("/api/watchlist/{symbol}/tracking")
     def update_tracking(symbol: str, inputs: TrackingInput):
@@ -462,6 +462,11 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
     @app.get("/api/market/industry")
     def get_market_industry(trade_date: date | None = None, as_of: str | None = None):
         return build_industry_report(data_dir, trade_date=trade_date.isoformat() if trade_date else None, as_of=as_of)
+
+    @app.get("/api/stock-lookup")
+    def get_stock_lookup(q: str = ""):
+        from roll.v3.stock_lookup import lookup_stocks
+        return lookup_stocks(data_dir, q, transport=native_transport)
 
     @app.get("/api/watchlist")
     def get_watchlist():
@@ -705,12 +710,27 @@ def create_app(data_dir, *, research_executor=_DEFAULT_HARNESS, market_sync_fn=s
         return accounts.snapshot(book_id, as_of=instant(as_of), known_at=known_at).as_dict()
 
     @app.get("/api/plans")
-    def active_plans(book_id: str = "real", session: str | None = None):
-        return plans.active(book_id, session)
+    def active_plans(book_id: str = "real", session: str | None = None, display: bool = False):
+        rows = plans.active(book_id, session)
+        if display:
+            from roll.v3.plan_display import display_plans
+            return display_plans(data_dir, rows, book_id=book_id, as_of=clock())
+        return rows
 
     @app.post("/api/plans/preview")
-    def preview_plan(inputs: DecisionInput):
-        return generate_plans(data_dir, **inputs.model_dump(exclude={"confirm_symbols"}), publish=False)
+    def preview_plan(inputs: DecisionInput, display: bool = False):
+        kwargs = inputs.model_dump(exclude={"confirm_symbols"})
+        if not display:
+            return generate_plans(data_dir, **kwargs, publish=False)
+        from roll.v3.plan_display import display_plans
+        # A screen preview needs the full computation, without retaining its temporary snapshots.
+        with database(data_dir, write=True) as db:
+            result = generate_plans(data_dir, **kwargs, publish=False, db=db)
+            db.rollback()
+        result["plans"] = display_plans(data_dir, result["plans"], book_id=inputs.book_id,
+                                        as_of=inputs.as_of or clock(), preview=True)
+        result["temporary_inputs"] = True
+        return result
 
     @app.post("/api/plans/compare")
     def compare_plans(inputs: DecisionInput):

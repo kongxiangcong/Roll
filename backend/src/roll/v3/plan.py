@@ -9,7 +9,7 @@ import re
 from sqlite3 import Connection
 from uuid import uuid4
 
-from roll.market.calendar import extended_sessions, is_session
+from roll.market.calendar import extended_sessions, is_session, lookback_sessions
 from roll.market.rules import next_trading_day
 from roll.v3.account import AccountLedger
 from roll.v3.commitments import SCHEMA as COMMITMENT_SCHEMA, money, project_reservation
@@ -249,11 +249,13 @@ class PlanLedger:
                 if details["side"] == "BUY" and details["local_remaining_quantity"]
                 and (session is None or details["session"] == session)}
 
-    def commitment_summary(self, book_id, *, as_of=None, known_at=None, plan_id=None, include_confirmed_buys=False):
+    def commitment_summary(self, book_id, *, as_of=None, known_at=None, plan_id=None, include_confirmed_buys=False,
+                           persist=True):
         """Read current commitments and their impact on the broker's available cash."""
         as_of = utc_timestamp(as_of)
         with database(self.data_dir, write=True, db=self.db) as db:
-            account = AccountLedger(self.data_dir, db=db).snapshot(book_id, as_of=as_of, known_at=known_at)
+            account = AccountLedger(self.data_dir, db=db).snapshot(book_id, as_of=as_of, known_at=known_at,
+                                                                  persist=persist)
             ledger = PlanLedger(self.data_dir, db=db)
             balances = ledger._reservation_balances(book_id, as_of, known_at, plan_id=plan_id)
             if include_confirmed_buys:
@@ -709,12 +711,35 @@ def generate_plans(data_dir, *, book_id="real", as_of=None, symbols=(), snapshot
         exits = exit_targets(data_dir, book_id, cutoff, connection)
         targets = {t["symbol"]: t for t in exits if t["status"] == "pending"}
         cancelled = {t["symbol"]: t["basis"] for t in exits if t["status"] == "cancelled"}
+        # A session belongs to the confirmed adjustment, not to a mutable version name.
+        # Look through releases and superseded revisions so a second edit cannot re-arm it.
+        adjusted = set()
+        adjustment_close = None
+        if terms_preview or any(p["terms"].get("quantity_mode") for p in associated.values()):
+            expected = lookback_sessions(session, 2, extended_sessions(connection))
+            adjustment_close = expected[0] if len(expected) == 2 else None
+            adjusted = {p["symbol"] for p in ledger.revisions(book_id, session, as_of=cutoff)
+                        if p.get("confirmation_status") != "PREVIEW"
+                        and p["action"] in {"BUY", "SELL", "RISK_EXIT_PENDING"}}
+            if adjusted and publish and not recheck:
+                # A second ordinary generation must not replace the confirmed
+                # buy with its own duplicate-prevention WATCH and release cash.
+                for old in ledger.active(book_id, session, release_cutoff=cutoff):
+                    if (old["symbol"] in adjusted and old.get("confirmation_status") == "CONFIRMED"
+                            and old["published_at"] <= utc_timestamp(cutoff) < old["valid_until"]):
+                        pinned[old["symbol"]] = old
         tracking = tracking_states(connection)
         held = {lot.symbol for lot in account.lots}
         watched = {STOCK}
         if connection.execute("SELECT 1 FROM sqlite_master WHERE name='watchlist_item'").fetchone():
             watched = {row[0] for row in connection.execute("SELECT symbol FROM watchlist_item")}
         for symbol, security in data.securities.items():
+            if adjustment_close and security.features.get("market_gap"):
+                security.features["adjustment_close_current"] = security.features.get("data_date") == adjustment_close
+            if symbol in adjusted:
+                security.features["adjustment_recorded"] = True
+            if targets.get(symbol, {}).get("basis", {}).get("manual_reduction"):
+                security.features["remaining_adjustment"] = True
             security.features.update(cancelled_exit_version=cancelled.get(symbol, {}).get("version"),
                                      cancelled_subjective_version=cancelled.get(symbol, {}).get("subjective_version"),
                                      followups=conditions(data_dir, book_id, symbol, cutoff, connection),

@@ -54,6 +54,8 @@ def _evidence(result, previous):
             if identity in notices or any(section["kind"] in ("financial", "operations", "segment")
                                           for section in item.get("sections", ())):
                 entry.setdefault("classification", "disclosure")
+            if item.get("symbol") and item["symbol"] != result.get("target_id", item["symbol"]):
+                entry["classification"] = "external"
             evidence[item["id"]] = entry
     linked_refs = {ref for finding in result["payload"]["findings"] if finding["hypothesis_ids"]
                    for ref in finding["evidence_refs"]}
@@ -108,11 +110,12 @@ def _dossier(result, previous, hs, evidence, cutoff):
     thesis_basis = basis.get("thesis_status", {})
     linked_ids = thesis_basis.get("hypothesis_ids", [])
     if linked_ids:
-        affected = [h for h in hs if h["id"] in linked_ids]
+        affected = [h for h in hs if h["id"] in linked_ids and h.get("role", "core") == "core"]
     else:
         # Older dossiers can have an independently reviewed thesis without explicit hypothesis links.
         prior_basis = thesis_basis.get("evidence_refs") or thesis_basis.get("rationale")
-        affected = [h for h in hs if h["effective_status"] != "pending_evidence" or not prior_basis]
+        affected = [h for h in hs if h.get("role", "core") == "core"
+                    and (h["effective_status"] != "pending_evidence" or not prior_basis)]
     statuses = {h["effective_status"] for h in affected}
     refs = sorted({ref for h in affected for ref in h["evidence_refs"]})
     reasons = [f'{h["id"]}（{h["proposition"]}）：{h["effective_status"]}' for h in affected]
@@ -140,12 +143,14 @@ def _dossier(result, previous, hs, evidence, cutoff):
     fields.append(_row("strategy_whitelist", previous.get("strategy_whitelist"), allowed if confirmed else [],
                        "沿用有对应依据或人工理由的白名单", allow_basis.get("evidence_refs", []),
                        ["需填写白名单依据"] if allowed and not confirmed else []))
-    ids = {h["id"] for h in hs}
+    # Do not silently remove prior published controls when a new research
+    # question introduces a forecast with the same local identifier.
+    ids = {h["id"] for h in hs if h.get("role", "core") == "core"}
     triggers = [t for t in previous.get("invalidation_triggers", [])
                 if not (t.get("source_kind") == "pending_hypothesis" and t.get("hypothesis_id") in ids)]
     trigger_links = set(basis.get("invalidation_triggers", {}).get("hypothesis_ids", []))
     trigger_links.update(t.get("hypothesis_id") for t in prior_triggers)
-    trigger_review = [h for h in hs if h in affected or h["id"] in trigger_links]
+    trigger_review = [h for h in hs if h["id"] in ids and (h in affected or h["id"] in trigger_links)]
     for h in trigger_review:
         if h["effective_status"] == "pending_evidence":
             key = "hypothesis:" + h["id"]
@@ -168,6 +173,23 @@ def _dossier(result, previous, hs, evidence, cutoff):
     fields.append(_row("valid_until", previous.get("valid_until"), expiry, "沿用仍有效的档案期限",
                        gaps=[] if expiry else ["需作者填写本次档案有效期"]))
     body = result["payload"]["headline"]
+    if capital := result["payload"].get("capital_argument"):
+        choices = {"candidate": "优先研究本股", "cash": "保留现金", "alternative": "优先替代资产",
+                   "unresolved": "尚未证明值得占用资金"}
+        body += "\n\n12 个月资金取舍　" + choices[capital["preferred"]] + "。" + capital["advantage"]
+        if capital.get("limits"):
+            body += "\n\n仍需证明　" + "，".join(capital["limits"])
+    if revision := result["payload"].get("review"):
+        if revision.get("explanation"):
+            body += "\n\n前次判断复核　" + revision["explanation"]
+    if assessment := result["payload"].get("assessment"):
+        if assessment.get("decision_change"):
+            body += "\n\n本次变化　" + assessment["decision_change"]
+        if assessment.get("thesis_breaker"):
+            body += "\n\n改变判断的条件　" + assessment["thesis_breaker"]
+        body += "\n\n" + "\n\n".join(label + "　" + assessment[key] for key, label in (
+            ("horizon", "期限"), ("valuation", "估值依据"), ("counterargument", "最强反证"),
+            ("alternatives", "持有与现金对照"), ("next_check", "下次核查")))
     prior_body = previous.get("markdown", "").split("---", 2)[-1].strip()
     fields.append(_row("body", prior_body or None, body, "所选个股研究结果摘要"))
     fields.extend([
@@ -202,7 +224,7 @@ def _subjective(plan, hs, cutoff, thesis_ids):
         if name == "valid_until" and value and utc_timestamp(value) <= cutoff:
             value = None
         if name in {"max_shares", "target_fraction"}:
-            if not terms.get("max_shares") and not terms.get("target_fraction"):
+            if terms.get("quantity_mode") != "reduce_step" and not terms.get("max_shares") and not terms.get("target_fraction"):
                 gaps.append("需作者填写目标持仓比例或股数上限")
             weaker = [h for h in hs if h["effective_status"] == "weakened"]
             if weaker:

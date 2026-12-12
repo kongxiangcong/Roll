@@ -11,6 +11,8 @@
   <link rel="stylesheet" href="/assets/etf-history-view.css">
   <link rel="stylesheet" href="/assets/market-brief.css">
   <link rel="stylesheet" href="/assets/stock-card.css">
+  <link rel="stylesheet" href="/assets/holding-question.css">
+  <link rel="stylesheet" href="/assets/journey.css">
   <script type="module" src="/assets/workbench.js"></script>
 </head>
 <body>
@@ -27,7 +29,19 @@
       <div class="topbar-actions">
         <span id="trade-date-pill" class="date-pill">—</span>
         <select id="book-select" class="book-select" aria-label="账户账本" disabled></select>
+      </div>
+    </div>
+  </header>
+
+  <main id="app" class="canvas" aria-live="polite"></main>
+
+  <footer class="workbench-tools" aria-label="数据与诊断">
+        <details id="journey-settings">
+          <summary>研究助手设置</summary>
+          <div class="actions"></div>
+        </details>
         <div class="sync-controls">
+          <strong>数据与诊断</strong>
           <span id="sync-status" class="sync-status" role="status">尚未同步</span>
           <details id="sync-history">
             <summary>同步记录</summary>
@@ -36,13 +50,9 @@
               <div role="status"></div>
             </section>
           </details>
-          <button id="sync-btn" type="button" class="btn btn-primary btn-sm">同步数据</button>
+          <button id="sync-btn" type="button" class="btn btn-sm">同步数据</button>
         </div>
-      </div>
-    </div>
-  </header>
-
-  <main id="app" class="canvas" aria-live="polite"></main>
+  </footer>
 
   <div id="drawer-backdrop" class="drawer-backdrop" hidden>
     <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">

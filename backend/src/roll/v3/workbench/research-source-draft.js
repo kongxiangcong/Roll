@@ -145,7 +145,7 @@ export function sourceDraft(api, symbol, sourceId, book = "real", onPublished) {
         for (const [group, label, name] of [["dossier", "确认人", "确认发布"], ["subjective", "预案确认人", "确认预案生效"]]) {
           const receipt = view.receipts[group];
           if (receipt) approvals.append(el("p", {}, (group === "dossier" ? "档案已发布" : "预案已确认") + " · " + receipt.confirmed_by));
-          if (receipt && group === "dossier" && onPublished) {
+          if (receipt && group === "dossier") {
             approvals.append(el("a", { href: "#decision/" + encodeURIComponent(symbol) }, "前往交易页重核"));
           }
           if (!view.reviews[group] || edited.has(group)) continue;
@@ -171,15 +171,30 @@ export function sourceDraft(api, symbol, sourceId, book = "real", onPublished) {
         } catch (err) { if (visible()) message.textContent = err.message; }
       });
       updateApprovals();
-      editor.replaceChildren(el("h3", {}, "交易档案与预案草稿"),
-        el("p", {"data-source-result":id}, symbol + " · 依据所选研究"), researchContext(view), fields, generated,
-        dossier.element, el("h4", {}, "主观预案"), subject.element,
+      const guided = Boolean(root.closest(".journey-paper"));
+      const fold = (title, ...nodes) => guided
+        ? el("details",{class:"journey-section"},el("summary",{},title),...nodes) : nodes;
+      const expanded = [...editor.querySelectorAll(".journey-section[open]")].map(d=>d.firstChild.textContent);
+      editor.replaceChildren(...[el("h3", {}, "交易档案与预案草稿"),
+        el("p", {"data-source-result":id}, symbol + " · 依据所选研究"),
+        guided && el("div",{class:"journey-brief"},
+          el("strong",{},view.inputs.headline),
+          el("p",{},"继续观察只需在上方采纳判断。准备交易时，再核对下列条件与持仓影响。"),
+          el("p",{},view.inputs.subjective_associated
+            ? "已带入关联预案的条款，请核对是否仍适用。"
+            : "研究假设已带入档案。交易价格、数量与期限需另行确认，估值情景不会作为委托价。")),
+        fold("查看研究依据与建议变动",researchContext(view),fields,generated),
+        fold("核对投资逻辑和有效期",dossier.element),
+        fold("设置交易条件和持仓上限",el("h4", {}, "主观预案"),subject.element),
         el("h4", {}, "持仓影响试算"), trial,
         el("div", { class: "actions" }, button("刷新试算", refreshTrial), button("保存草稿", () => save("both")),
           button("只保存档案草稿", () => save("dossier")), button("只保存预案草稿", () => save("subjective")),
           button("退出草稿", close), button("放弃本次提案", () =>
             mutate(async () => { await call("", "DELETE"); return null; }, "已放弃本次提案"))),
-        approvals);
+        approvals].flat().filter(Boolean));
+      for (const section of editor.querySelectorAll(".journey-section")) {
+        section.open=expanded.includes(section.firstChild.textContent);
+      }
       refreshTrial();
     }
   }

@@ -16,6 +16,8 @@ def test_overview_opens_stock_initial_without_account_or_tracking(tmp_path):
         intent = page.get_by_role("region", name="我的票")
         intent.get_by_label("标的代码").fill(symbol, timeout=3500)
         intent.get_by_role("button", name="打开研究").click()
+        page.get_by_text("研究档案、历史与交易预案", exact=True).click()
+        page.get_by_text("单次研究与独立问答", exact=True).click()
         card = page.get_by_role("region", name="个股研究结果")
         card.get_by_role("button", name="了解这只股票").click()
         expect(card).to_contain_text("依据所属期")

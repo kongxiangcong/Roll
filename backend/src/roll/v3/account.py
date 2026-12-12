@@ -712,10 +712,10 @@ class AccountLedger:
                 raise ValueError(f"预算标识 {budget_id} 已存在，请用新版本")
         return budget_id
 
-    def snapshot(self, book_id, *, as_of, known_at=None) -> AccountSnapshot:
+    def snapshot(self, book_id, *, as_of, known_at=None, persist=True) -> AccountSnapshot:
         effective_at = _timestamp(as_of)
         known_at = _timestamp(known_at) if known_at is not None else effective_at
-        with self._connection(write=True) as db:
+        with self._connection(write=persist) as db:
             facts = db.execute(
                 """SELECT * FROM trade_log
                    WHERE book_id = ? AND effective_at <= ? AND known_at <= ?
@@ -742,10 +742,11 @@ class AccountLedger:
                 del payload["receivables"]
             encoded = _encode(payload)
             snapshot_id = sha256(encoded.encode()).hexdigest()
-            db.execute(
-                "INSERT OR IGNORE INTO account_snapshot VALUES (?, ?, ?, ?, ?)",
-                (snapshot_id, book_id, effective_at, known_at, encoded),
-            )
+            if persist:
+                db.execute(
+                    "INSERT OR IGNORE INTO account_snapshot VALUES (?, ?, ?, ?, ?)",
+                    (snapshot_id, book_id, effective_at, known_at, encoded),
+                )
         return replace(snapshot, snapshot_id=snapshot_id)
 
     def read_snapshot(self, snapshot_id) -> AccountSnapshot:

@@ -11,6 +11,7 @@ const percent = (value, unit = "%") => value == null ? "未取得" : (100 * valu
 const details = (title, ...content) => el("details", {}, el("summary", {}, title), ...content);
 
 function stockReadings(metrics) {
+  if (!metrics?.windows) return null;
   const { coverage, memberships, windows } = metrics;
   const rows = Object.entries(windows).map(([window, w]) => el("tr", {}, el("th", { scope: "row" }, window + " 日"),
     el("td", {}, percent(w.stock)), el("td", {}, percent(w.industry)), el("td", {}, percent(w.stock_minus_industry, " 个百分点"))));
@@ -22,7 +23,7 @@ function stockReadings(metrics) {
 
 function gaps(result) {
   return details("研究缺口", el("ul", {}, result.gaps.map(g => el("li", {},
-    el("strong", {}, g.question + " · " + (gapReasons[g.reason] || g.reason)), el("p", {}, g.required_evidence)))));
+    el("strong", {}, (g.question || "公开依据") + " · " + (gapReasons[g.reason] || g.reason)), el("p", {}, g.required_evidence)))));
 }
 
 export function stockResult(result, previous) {
@@ -76,7 +77,9 @@ export function stockCard(api, symbol, followupId, book = "real", onPublished) {
   const questions = followupPanel(api, refresh, err => showError(err));
   const action = researchAction(api, { ...target, followup_id: followupId }, "了解这只股票", refresh, err => showError(err));
   const root = el("section", { class: "stock-card stack", "aria-label": "个股研究结果" },
-    el("div", { class: "card-head" }, el("h2", { class: "card-title" }, "个股研究结果"), action.form), message, body, questions.root);
+    el("h2", { class: "card-title" }, "个股研究结果"),
+    el("details", { class:"research-extra", open:!route.endsWith("/question") },
+      el("summary", {}, "单次研究与独立问答"), action.form), message, body, questions.root);
   root.dataset.route = route;
   root.dataset.symbol = symbol;
   root.dataset.book = book;

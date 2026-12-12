@@ -168,6 +168,7 @@ def test_research_deliveries_bind_field_evidence_and_drafts_to_the_selected_hold
 
 def open_research(page, symbol):
     page.goto("http://roll.test/#market/watchlist/" + symbol)
+    page.get_by_text("研究档案、历史与交易预案", exact=True).click()
     card = page.get_by_role("region", name="个股研究结果")
     expect(card).to_have_attribute("data-symbol", symbol)
     return card
@@ -225,6 +226,7 @@ def initial_proposal(page, api, symbol, briefs):
         button(card, "保存草稿").click()
         expect(card).to_contain_text("草稿已保存")
         page.reload()
+        page.get_by_text("研究档案、历史与交易预案", exact=True).click()
         open_draft.click()
         expect(cap).to_have_value("900")
         button(card, "放弃本次提案").click()

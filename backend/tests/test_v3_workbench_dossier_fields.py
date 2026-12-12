@@ -17,6 +17,7 @@ def test_edit_dossier_constraints_and_evidence(tmp_path, clock):
     with workbench_browser(app) as (page, client):
         submit(client, target_id=SYMBOL, as_of=CUTOFF)
         page.goto("http://roll.test/#market/watchlist/" + SYMBOL)
+        page.get_by_text("研究档案、历史与交易预案", exact=True).click()
         card = page.get_by_role("region", name="个股研究结果")
         card.get_by_role("button", name="据此起草/更新交易档案约束").click()
         card.get_by_role("button", name="添加策略", exact=True).click(timeout=2000)

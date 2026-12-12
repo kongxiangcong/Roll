@@ -49,14 +49,14 @@ def _markdown(section):
     return "\n".join([line(columns), line(["---"] * len(columns)), *(line(row) for row in section["rows"])])
 
 
-def freeze_disclosure(item, cutoff):
+def freeze_disclosure(item, cutoff, *, character_budget=CHARACTER_BUDGET):
     if item.get("kind") in ("directory", "catalog") or item.get("metadata_only"):
         return None
     sections = item.get("sections")
     if sections is None:
         sections = [dict(kind="excerpt", title=item["title"], locator=item["locator"], markdown=item.get("excerpt"))]
     selected, blocks = [], []
-    remaining = CHARACTER_BUDGET
+    remaining = character_budget
     for section in sorted(sections, key=lambda s: _PRIORITY.get(s["kind"], 2)):
         text = _markdown(section)
         if (section["kind"] in ("directory", "catalog") or not isinstance(text, str) or not text.strip()
@@ -74,7 +74,8 @@ def freeze_disclosure(item, cutoff):
     if not blocks:
         return None
     frozen = freeze_material({**item, "excerpt": "\n\n".join(blocks)}, utc_timestamp(cutoff))
-    return {**frozen, "sections": selected, "character_budget": CHARACTER_BUDGET}
+    metadata = {key: item[key] for key in ("original_sha256", "extraction_version", "correction_of") if key in item}
+    return {**frozen, **metadata, "sections": selected, "character_budget": character_budget}
 
 
 def material_records(request, response):
@@ -100,7 +101,11 @@ def material_records(request, response):
         if item.get("document_id"):
             readable_ids.add(item["document_id"])
         dates = {key: item.get(key) for key in ("period_date", "disclosed_at", "approved_window")}
-        content_hash = digest([material["sha256"], material["locator"], material["title"]])
+        identity = [material["sha256"], material["locator"], material["title"]]
+        for field in ("original_sha256", "extraction_version", "correction_of"):
+            if field in material:
+                identity.append((field, material[field]))
+        content_hash = digest(identity)
         version = version_hash(content_hash, item)
         records.append(dict(series=series, symbol=request["target_id"], semantic_hash=version,
                             reconstruction_only=item.get("reconstruction_only", False),

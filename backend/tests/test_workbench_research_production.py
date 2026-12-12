@@ -105,6 +105,7 @@ def test_research_proposal_reopens_edited_terms_and_can_discard_them(tmp_path, c
     with workbench_browser(create_app(tmp_path, scenario_executor=OfflineExecutor())) as (page, api):
         result = submit(api, target_id=SYMBOL, as_of=CUTOFF)
         page.goto("http://roll.test/#market/watchlist/" + SYMBOL)
+        page.get_by_text("研究档案、历史与交易预案", exact=True).click()
         card = page.get_by_role("region", name="个股研究结果")
         open_draft = card.get_by_role("button", name="据此起草/更新交易档案约束")
         open_draft.click()
@@ -118,6 +119,7 @@ def test_research_proposal_reopens_edited_terms_and_can_discard_them(tmp_path, c
         card.get_by_role("button", name="保存草稿", exact=True).click()
         expect(card).to_contain_text("草稿已保存")
         page.reload()
+        page.get_by_text("研究档案、历史与交易预案", exact=True).click()
         open_draft.click()
         expect(card.get_by_label("总股数上限")).to_have_value("500")
         expect(card.get_by_role("region", name="持仓影响试算")).to_be_visible()

@@ -161,6 +161,7 @@ def test_jiangxi_copper_detail_then_review_shows_two_versions_and_closure_eviden
     with workbench_browser(app) as (page, client):
         client.post("/api/watchlist", json={"symbol": STOCK})
         page.goto("http://roll.test/#market/watchlist/" + STOCK)
+        page.get_by_text("研究档案、历史与交易预案", exact=True).click()
         card = page.get_by_role("region", name="个股研究结果")
         card.get_by_role("button", name="了解这只股票").click(timeout=3000)
         expect(card).to_contain_text("自产矿是否受益铜价")
@@ -180,7 +181,7 @@ def test_jiangxi_copper_detail_then_review_shows_two_versions_and_closure_eviden
                            markdown="外购精矿 TC/RC 加工费下降，冶炼利润受到挤压。第33页：旧产线已停止，新产线产量增加。")]))
         now[0] = seeded["as_of"]
         page.get_by_role("link", name="研究与决策", exact=True).click()
-        page.locator(".stages a").filter(has_text="复盘").click()
+        page.locator(".journey-breadcrumb a").filter(has_text="复盘").click()
         page.locator("#book-select").select_option("m0a-example")
         expect(card).to_have_attribute("data-result-id", first)
         card.get_by_role("button", name="基于新材料重核").click()
@@ -300,6 +301,8 @@ def test_review_can_show_immediate_stock_gaps_without_any_prior_clue(tmp_path):
     with workbench_browser(create_app(tmp_path, scenario_executor=engine, clock=lambda: AS_OF)) as (page, _):
         page.goto("http://roll.test/#decision/" + STOCK)
         page.get_by_role("link", name="打开个股研究").click()
+        page.get_by_text("研究档案、历史与交易预案", exact=True).click()
+        page.get_by_text("单次研究与独立问答", exact=True).click()
         card = page.get_by_role("region", name="个股研究结果")
         card.get_by_role("button", name="了解这只股票").click(timeout=3500)
         expect(card).to_contain_text("核心依据不足")
@@ -328,6 +331,7 @@ def test_workbench_requires_evidence_for_the_specific_falsified_hypothesis(tmp_p
         assert client.post(url).status_code == 400
         assert client.post(url, json={"displayed_hypothesis_ids": ["relative-performance"]}).status_code == 400
         page.goto("http://roll.test/#market/watchlist/" + STOCK)
+        page.get_by_text("研究档案、历史与交易预案", exact=True).click()
         card = page.get_by_role("region", name="个股研究结果")
         expect(card.get_by_role("button", name="确认已读依据")).to_be_disabled()
         expect(card).to_contain_text("缺少已证伪假设的结案依据")
@@ -343,6 +347,7 @@ def test_default_executor_displays_jiangxi_copper_pending_questions(tmp_path):
     app = create_app(tmp_path, research_provider=lambda _: {"observations": rows}, clock=lambda: AS_OF)
     with workbench_browser(app) as (page, _):
         page.goto("http://roll.test/#market/watchlist/" + STOCK)
+        page.get_by_text("研究档案、历史与交易预案", exact=True).click()
         card = page.get_by_role("region", name="个股研究结果")
         card.get_by_role("button", name="了解这只股票").click(timeout=3500)
         for topic in ("自产矿是否受益铜价", "外购精矿冶炼毛利能否抵御 TC/RC"):

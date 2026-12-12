@@ -88,6 +88,10 @@ def disclosure_gap():
 
 def stock_findings(public):
     m = public["precomputed_metrics"]
+    if not m.get("windows"):
+        return [dict(dimension="公开材料", kind="fact", evidence_refs=[material["id"]],
+                     statement="已取得《" + material["title"] + "》，行情不参与本次核对。")
+                for material in public["materials"] if material.get("title")][:3]
     windows = m["windows"]
     if public["target_type"] == "industry":
         refs = [r["id"] for r in public["observations"] if r["series"].startswith("industry:")]
@@ -115,7 +119,7 @@ def _pct(value):
 
 def initial_hypotheses(public):
     question = public.get("question") or ""
-    memberships = public["precomputed_metrics"]["memberships"]
+    memberships = public["precomputed_metrics"].get("memberships", [])
     tags = ["industry:" + m["index_symbol"] for m in memberships if m["effective_start"] <= public["basis_date"]
             <= (m.get("effective_end") or public["basis_date"])]
     copper_context = (not question and public["target_id"] == JIANGXI_COPPER and

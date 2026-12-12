@@ -91,6 +91,7 @@ def test_market_and_stock_answers_remain_on_their_own_pages(tmp_path):
         other_head = submit(client, target_id=other)
         base = "http://roll.test/#market/watchlist/"
         page.goto(base + STOCK)
+        page.get_by_text("研究档案、历史与交易预案", exact=True).click()
         expect(page.get_by_role("region", name="个股研究结果")).to_be_visible()
         card = page.get_by_role("region", name="个股研究结果")
         answers = card.get_by_role("region", name="独立问答")
@@ -102,8 +103,11 @@ def test_market_and_stock_answers_remain_on_their_own_pages(tmp_path):
             page.route("**/api/research/attempts/*", lambda route: held.append(route))
             with page.expect_request(lambda req: "/api/research/attempts/" in req.url):
                 page.reload()
+                page.get_by_text("研究档案、历史与交易预案", exact=True).click()
                 expect(answers).to_contain_text("收盘读数？")
             page.goto(base + other)
+            expect(page.locator(".stock-card")).to_have_attribute("data-symbol", other)
+            page.get_by_text("研究档案、历史与交易预案", exact=True).click()
             expect(card).to_have_attribute("data-result-id", other_head)
             release.set()
             route, = held
@@ -119,6 +123,8 @@ def test_market_and_stock_answers_remain_on_their_own_pages(tmp_path):
         finally:
             release.set()
         page.goto(base + STOCK)
+        expect(page.locator(".stock-card")).to_have_attribute("data-symbol", STOCK)
+        page.get_by_text("研究档案、历史与交易预案", exact=True).click()
         expect(page.get_by_role("region", name="个股研究结果")).to_be_visible()
         expect(answers).to_contain_text("本次核对了" + STOCK + "的行情")
         expect(answers).to_contain_text("公开记录 daily_bar")

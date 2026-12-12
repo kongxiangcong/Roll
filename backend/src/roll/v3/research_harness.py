@@ -225,6 +225,10 @@ def harness_request(manifest):
     from roll.v3.research_tasks import preflight_gaps
 
     if "public_input" in manifest:
+        if manifest.get("stage"):
+            from roll.v3.holding_research import RESPONSE_MODELS
+            return (_compact_scenario_public(manifest["public_input"]), manifest["prompt"],
+                    RESPONSE_MODELS[manifest["stage"]], False)
         from roll.v3.research_scenarios import ScenarioReply
         return _compact_scenario_public(manifest["public_input"]), manifest["prompt"], ScenarioReply, False
     if is_development(manifest):

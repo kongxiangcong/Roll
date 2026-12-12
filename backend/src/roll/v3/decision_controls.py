@@ -106,10 +106,20 @@ def carry_exit(db, data_dir, plan):
     if not any(r in {"RISK_EXIT", "PARTIAL_RISK_EXIT", "RISK_EXIT_BLOCKED_P0"} for r in plan["reasons"]["P4"]):
         return
     targets = exit_targets(data_dir, plan["book_id"], plan["published_at"], db)
-    if any(t["symbol"] == plan["symbol"] and t["status"] == "pending" for t in targets):
-        return
-    _insert_exit(db, plan["book_id"], plan["symbol"], plan["plan_id"], plan["current_quantity"],
-                 _exit_basis(plan), plan["published_at"])
+    reduction = plan.get("comparison", {}).get("reduction")
+    quantity = plan["current_quantity"] - plan.get("target_quantity", 0)
+    for existing in targets:
+        if existing["symbol"] != plan["symbol"] or existing["status"] != "pending":
+            continue
+        if reduction or not existing["basis"].get("manual_reduction"):
+            return
+        # A newly authorised full exit supersedes a pending partial reduction.
+        db.execute("UPDATE risk_exit_target SET cancelled_at=? WHERE plan_id=?",
+                   (plan["published_at"], existing["plan_id"]))
+    basis = _exit_basis(plan)
+    if reduction:
+        basis = {**basis, "manual_reduction": True}
+    _insert_exit(db, plan["book_id"], plan["symbol"], plan["plan_id"], quantity, basis, plan["published_at"])
 
 
 def _exit_basis(plan):

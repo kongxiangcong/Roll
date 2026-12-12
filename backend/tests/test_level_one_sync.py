@@ -105,6 +105,8 @@ def test_authorized_gap_fill_uses_vendor_index_mapping_and_exact_date(tmp_path, 
     from roll.v3.industry import build_industry_report
 
     monkeypatch.setenv("INVESTODAY_API_KEY", "test-key")
+    monkeypatch.setenv("ROLL_INVESTODAY_DAILY_REQUESTS", "2")
+    monkeypatch.setenv("ROLL_INVESTODAY_SCOPES", "industry")
     codes = [str(801000 + i) for i in range(31)]
 
     def respond(req):

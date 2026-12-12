@@ -15,6 +15,7 @@ export function reasonLabel(code) {
 }
 
 const fields = {
+  quantity_mode: "数量方式", step_shares: "单次调整股数", adjustment_session: "单次调整交易日",
   fundamental_gate: "基本面门禁", thesis_status: "投资逻辑状态", strategy_whitelist: "策略白名单",
   invalidation_triggers: "证伪条款", valid_until: "档案有效期", cash_reserve: "现金预留",
   max_symbol_exposure: "单票仓位上限", max_total_exposure: "账户仓位上限", max_industry_exposure: "行业仓位上限",

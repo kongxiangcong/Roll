@@ -1,6 +1,7 @@
 """CNINFO announcements and positioned excerpts of their publicly readable reports."""
 from collections import defaultdict
 from datetime import datetime, time, timedelta
+from hashlib import sha256
 from html import escape, unescape
 from io import BytesIO
 from html.parser import HTMLParser
@@ -198,7 +199,7 @@ def _json(response):
     return response.json()
 
 
-def _catalog(client, symbol, as_of, clock, window=None):
+def _catalog(client, symbol, as_of, clock, window=None, *, reports_only=True, max_pages=20):
     code = symbol.split(".")[0]
     response = client.get(SECURITIES)
     org = next((s["orgId"] for s in _json(response)["stockList"] if s["code"] == code), None)
@@ -207,21 +208,31 @@ def _catalog(client, symbol, as_of, clock, window=None):
     page = 1
     day = instant(as_of).date()
     start, end = window or (str(day - timedelta(days=550)), str(day))
+    seen = set()
     while True:
         params = dict(pageNum=str(page), pageSize="30", column="sse" if symbol.endswith(".SH") else "szse",
                       tabName="fulltext", stock=f"{code},{org}", seDate=f"{start}~{end}",
                       category="category_ndbg_szsh;category_bndbg_szsh;category_yjdbg_szsh;category_sjdbg_szsh")
+        if not reports_only:
+            params["category"] = ""
         response = client.post(CATALOG, data=params)
         result = _json(response)
         notices = result["announcements"]
         if not isinstance(notices, list):
             raise ValueError("公告目录缺少记录列表")
-        received = timestamp(clock())
+        received = response.extensions.get("received_at") or timestamp(clock())
+        count = len(seen)
         for row in notices:
             title = unescape(re.sub("<[^>]+>", "", row["announcementTitle"]))
             report = REPORT.search(title)
-            if row["secCode"] != code or not report or "摘要" in title:
+            if row["secCode"] != code or (reports_only and (not report or "摘要" in title)):
                 continue
+            identifier = str(row["announcementId"])
+            if not re.fullmatch("[a-zA-Z0-9_-]{1,64}", identifier):
+                raise ValueError("公告标识异常")
+            if identifier in seen:
+                continue
+            seen.add(identifier)
             published = datetime.fromtimestamp(row["announcementTime"] / 1000, SHANGHAI)
             disclosed = published.date()
             evidence = "巨潮公告目录 announcementTime"
@@ -229,15 +240,23 @@ def _catalog(client, symbol, as_of, clock, window=None):
                 published = datetime.combine(disclosed, time(15, 5), SHANGHAI)
                 evidence += "，仅日期，公布日盘后可见"
             url = urljoin(STATIC, row["adjunctUrl"])
-            if urlsplit(url).netloc != "static.cninfo.com.cn" or not start <= str(disclosed) <= end:
+            parts = urlsplit(url)
+            if (parts.scheme != "https" or parts.netloc != "static.cninfo.com.cn"
+                    or not start <= str(disclosed) <= end):
+                if not reports_only:
+                    raise ValueError("目录包含无法核实的原件地址或时间")
                 continue
+            period = report[1] + "-" + ENDS[report[2]] if report else str(disclosed)
             yield dict(kind="directory", symbol=symbol, title=title, source="巨潮资讯",
                        document_id=f"cninfo:{row['announcementId']}", locator=url, url=url,
-                       period_date=f"{report[1]}-{ENDS[report[2]]}", disclosed_at=str(disclosed),
+                       period_date=period, disclosed_at=str(disclosed),
+                       revision=[row.get("storageTime"), row.get("adjunctSize"), title, published.isoformat()],
                        available_at=published.isoformat(), available_evidence=evidence, received_at=received)
         if not result["hasMore"]:
             break
-        if not notices:
+        if page >= max_pages:
+            raise ValueError("公告目录超过本轮页数上限")
+        if not notices or not reports_only and len(seen) == count:
             raise ValueError("公告目录分页无进展")
         page += 1
 
@@ -291,7 +310,7 @@ def _readable_url(read, doc, listings, identities):
     for day, title, href in listings[index]:
         url = urljoin(SINA, href)
         parts = urlsplit(url)
-        if (parts.hostname in ("money.finance.sina.com.cn", "vip.stock.finance.sina.com.cn")
+        if (parts.scheme == "https" and parts.netloc in ("money.finance.sina.com.cn", "vip.stock.finance.sina.com.cn")
             and parts.path == "/corp/view/vCB_AllBulletinDetail.php"
             and parse_qs(parts.query).get("stockid") == [code] and parse_qs(parts.query).get("id")
             and _bulletin_key(day, title) == key):
@@ -365,14 +384,18 @@ def disclosures(client, request, symbol, *, clock, body):
     for doc in sorted(catalog, key=lambda d: (d["period_date"], d["disclosed_at"]), reverse=True):
         period = REPORT.search(doc["title"])[2]
         original = []
+        if hasattr(client, "revision"):
+            client.revision = [doc["document_id"], doc["revision"]]
         if urlsplit(doc["url"]).path.lower().endswith(".pdf") and "static.cninfo.com.cn" not in blocked:
             try:
-                sections = pdf_sections(client.get(doc["url"]), doc["url"])
+                response = client.get(doc["url"])
+                sections = pdf_sections(response, doc["url"])
             except (httpx.HTTPError, ValueError) as error:
                 if isinstance(error, httpx.HTTPStatusError) and error.response.status_code in (401, 403, 429):
                     blocked["static.cninfo.com.cn"] = error
                 sections = []
             if sections:
+                doc = {**doc, "original_sha256": sha256(response.content).hexdigest()}
                 original = sections
                 if period not in ("半年度", "年度") or not missing_segment_fields({"sections": original}):
                     yield {**doc, "kind": "report", "sections": original, "received_at": timestamp(clock())}

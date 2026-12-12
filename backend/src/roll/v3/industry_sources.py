@@ -403,13 +403,21 @@ def collect_industry(request, *, client, clock, data_dir, commit=None):
                     receipts.extend(results)
     if token := os.environ.get("INVESTODAY_API_KEY"):
         from roll.v3.industry_history import fill_history
-        supplement, results = fill_history(client, token, [r for r in receipts if r["series"] == "daily_bar"],
-                                           expected, clock)
+        from roll.v3.public_fetch import PublicFetch
+        fetch = PublicFetch(data_dir, client, clock)
+        if fetch.limit("industry"):
+            supplement, results = fill_history(fetch, token, [r for r in receipts if r["series"] == "daily_bar"],
+                                               expected, clock)
+        else:
+            supplement = []
+            results = [dict(series="industry_index", source="Investoday", requested=False,
+                            status="not_requested", reason="未授权增量请求")]
         if supplement and commit:
             commit(supplement, native=True)
         else:
             native.extend(supplement)
         receipts.extend(results)
+        receipts.extend(fetch.receipts)
     if expected:
         from roll.v3.industry_history import benchmark_history
         bars, receipt = benchmark_history(client, data_dir, expected, extension, request, clock)

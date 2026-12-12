@@ -417,7 +417,7 @@ def _directions(security, close, known_sellable, shares, account, symbol, sessio
 
 
 def _order(symbol, data, account, rules, security, current, marked, sellable, directions, fraction,
-           symbol_limit, headroom, cash, p2, total_share_cap=None):
+           symbol_limit, headroom, cash, p2, total_share_cap=None, step=None):
     close = _number(security.close)
     if fraction == ZERO and current:
         if "SELL" not in directions:
@@ -436,6 +436,10 @@ def _order(symbol, data, account, rules, security, current, marked, sellable, di
     target = int(symbol_limit * fraction / close)
     if total_share_cap is not None:
         target = min(total_share_cap, target)
+    if step is not None:
+        if target - marked < step:
+            return "WATCH", 0, current, ZERO, ["额度不足一个完整步长，不能补到上限"]
+        target = marked + step
     if target <= marked:
         return "HOLD", 0, current, ZERO, ["TARGET_ALREADY_MET"]
     # The open may be dearer than the close. The reservation also caps the actual
@@ -443,6 +447,8 @@ def _order(symbol, data, account, rules, security, current, marked, sellable, di
     max_gross = min(headroom, close * (target - marked))
     quantity = affordable_quantity(symbol, data.session, close, int(max_gross / close),
                                    min(cash, headroom), rules.execution)
+    if step is not None and quantity != step:
+        return "WATCH", 0, current, ZERO, ["现金、预算或交易单位不足一个完整步长"]
     if not quantity:
         return "WATCH", 0, current, ZERO, ["SHARED_CASH_OR_RISK_BELOW_MINIMUM_ORDER"]
     fee = estimate_fees(symbol, data.session, "BUY", close, quantity, rules.execution)
@@ -469,6 +475,11 @@ def decide(data: DecisionData, account: AccountSnapshot, budget: RiskBudget | No
         if subjective:
             pending = sum(r.quantity for r in rules.reservations if r.symbol == symbol and r.side == "BUY")
             option = subjective_option(subjective, options, security, research, session, cutoff, nav, pending, _trigger_state)
+            if option.get("quantity_mode") == "add_step" and any(
+                r.symbol == symbol and (r.side == "SELL" or r.remaining and not r.quantity)
+                for r in rules.reservations
+            ):
+                option["entry_reasons"].append("本票仍有预留或未决委托，先核对回报")
             options.insert(0, option)
             thesis_reasons.extend(option["hard_conditions"])
         priorities = [option["priority"] for option in options
@@ -540,15 +551,35 @@ def decide(data: DecisionData, account: AccountSnapshot, budget: RiskBudget | No
         if (manual_exit and current and
                 security.features.get("cancelled_subjective_version") != manual["subjective_version"]):
             risk_target = 0
-        if remaining_exit and current:
+        # A one-off reduction must never fall through to the old buy-to-cap path.
+        reduction = manual.get("quantity_mode") in {"reduce_step", "reduce_to_cap"}
+        manual_target = None
+        if manual.get("quantity_mode") == "reduce_step" and current < manual["step_shares"]:
+            manual["entry_reasons"].append("持股少于减持步长，不能擅自改为清仓")
+        if (reduction and not manual["entry_reasons"] and not manual["applicability_reasons"]
+                and not security.features.get("tracking_stopped")
+                and security.features.get("cancelled_subjective_version") != manual["subjective_version"]):
+            manual_target = (min(current, manual["total_share_cap"]) if manual["quantity_mode"] == "reduce_to_cap"
+                             else max(0, current - manual["step_shares"]))
+        carry_reduction = security.features.get("remaining_adjustment") and risk_target is None
+        if remaining_exit and current and risk_target is None:
             risk_target = max(0, current - remaining_exit)
+        use_reduction = manual_target is not None and risk_target is None
+        if use_reduction:
+            risk_target = manual_target
+        if use_reduction or carry_reduction:
+            if carry_reduction or any(r.symbol == symbol and (r.quantity or r.remaining) for r in rules.reservations):
+                directions = ()
+                p0.append("减仓回报或未决委托待核对，不重复调整")
 
         if risk_target is not None:
             target = risk_target
             maximum = min(current - risk_target, sellable or 0)
             if "SELL" in directions and "LOWER_LIMIT_AT_CUTOFF" not in p0:
                 quantity = sellable_order_quantity(symbol, session, maximum, account.lots, rules.execution)
-            if quantity:
+            if target == current and use_reduction:
+                action, allocation_reason = "HOLD", "现有股数未超过防守上限，不反向补仓"
+            elif quantity:
                 action = "SELL"
                 fee = estimate_fees(symbol, session, "SELL", close, quantity, rules.execution)
                 allocation_reason = "RISK_EXIT" if current - quantity <= risk_target else "PARTIAL_RISK_EXIT"
@@ -563,6 +594,13 @@ def decide(data: DecisionData, account: AccountSnapshot, budget: RiskBudget | No
             p3.extend(f"{version}:{reason}" for reason in exclusions)
             option["selection_reasons"] = list(exclusions)
             option["selected"] = False
+            if option is manual and reduction:
+                option["selected"] = use_reduction
+                if use_reduction:
+                    option["selection_reasons"].append("按单次减持条款核对目标与可卖股数")
+                else:
+                    option["selection_reasons"].extend(manual["entry_reasons"] or ["已有风险处置或暂停跟踪"])
+                continue
             if option["target_fraction"] is None:
                 option["selection_reasons"].append("NO_READY_SIGNAL")
             signal_blocks = entry_blocks(option, p0)
@@ -576,16 +614,26 @@ def decide(data: DecisionData, account: AccountSnapshot, budget: RiskBudget | No
             else:
                 alternative = _order(symbol, data, account, rules, security, current, marked_shares[symbol],
                                      sellable, directions, option.get("allocation_fraction", option["target_fraction"]), symbol_limit,
-                                     headroom, cash, buy_restrictions, option.get("total_share_cap"))
+                                      headroom, cash, buy_restrictions, option.get("total_share_cap"),
+                                      option.get("step_shares"))
                 option_action, order_size, option_target, order_fee, why = alternative
                 if option_action == "BUY" and drawdown.enabled:
                     candidate_stop = stop_price(terms_by_symbol[symbol], option)
                     order_size, drawdown_reasons = drawdown.size(symbol, session, close, candidate_stop,
                                                                   order_size, rules.execution)
+                    if option.get("step_shares") and order_size != option["step_shares"]:
+                        order_size = 0
+                        drawdown_reasons = [*drawdown_reasons, "回撤预算不足一个完整步长"]
                     if not order_size:
                         option["selection_reasons"].extend(["BUY_BLOCKED_P1", *drawdown_reasons])
                         continue
                     order_fee = estimate_fees(symbol, session, "BUY", close, order_size, rules.execution)
+                if option_action == "BUY" and option.get("quantity_mode") == "add_step":
+                    # Both caps apply after fees, including when the gross exposure exactly fits.
+                    fraction = Decimal(str(subjective["terms"].get("target_fraction") or 1))
+                    if close * (marked_shares[symbol] + order_size) > (nav - order_fee) * fraction:
+                        why = ["扣费后持仓比例超过预案上限，不能缩短步长"]
+                        option_action = "WATCH"
                 if require_buy_confirmation and option_action == "BUY":
                     option["selection_reasons"].append("AWAITING_USER_CONFIRMATION")
                     allocation_reason = "AWAITING_USER_CONFIRMATION"
@@ -606,6 +654,8 @@ def decide(data: DecisionData, account: AccountSnapshot, budget: RiskBudget | No
             exclusions = [reason for option in options for reason in option["selection_reasons"]]
             allocation_reason = next((reason for reason in exclusions if reason.startswith("BUY_BLOCKED")
                                       or reason == "SHARED_CASH_OR_RISK_BELOW_MINIMUM_ORDER"), allocation_reason)
+            if manual.get("quantity_mode") and manual["selection_reasons"]:
+                allocation_reason = manual["selection_reasons"][0]
 
         capacity_before = capacity.current[symbol]
         industry_before = capacity.industry[security.industry]
@@ -677,6 +727,11 @@ def decide(data: DecisionData, account: AccountSnapshot, budget: RiskBudget | No
         if subjective:
             limit, execution_expiry = describe_subjective(comparison, subjective, manual, current, action, close,
                                                           execution_expiry)
+        if use_reduction or carry_reduction:
+            comparison["reduction"] = {"desired": current - target, "remaining": current - target - quantity,
+                                        "requires_reconciliation": bool(carry_reduction or quantity < current - target)}
+            if use_reduction and action == "SELL":
+                execution_expiry = min(execution_expiry, utc_timestamp(subjective["terms"]["valid_until"]))
         opening = max(cutoff, utc_timestamp(session_time(session, 9, 30)))
         plans.append(TradingPlan(
             book_id=account.book_id, symbol=symbol, as_of=cutoff, session=session, snapshot_id=data.snapshot_id,

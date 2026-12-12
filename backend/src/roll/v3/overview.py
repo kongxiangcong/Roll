@@ -12,6 +12,7 @@ from roll.v3.market import DEFAULT_SOURCE_PRIORITY, LIVE_RUN, _SCHEMA as MARKET_
 from roll.v3.native_sync import NativeSyncRunner
 from roll.v3.market_sources import INDUSTRY_PROXY, sync_daily_market
 from roll.v3.plan import PlanLedger
+from roll.v3.plan_display import display_context, display_plans
 from roll.v3.research import ResearchDossiers
 from roll.v3.review import DecisionLedger
 from roll.v3.storage import database, ensure_schema, instant
@@ -141,38 +142,9 @@ def _series_metrics(bars):
     }
 
 
-def _plain_plan_summary(plan):
-    if not plan:
-        return None
-    action = plan.get("action")
-    reasons = plan.get("reasons") or {}
-    p0, p1, p2, p3 = reasons.get("P0", []), reasons.get("P1", []), reasons.get("P2", []), reasons.get("P3", [])
-    if any("SUSPENDED" in code or "CLOSE_UNAVAILABLE" in code for code in p0):
-        return "行情或交易状态受限"
-    if any("RISK_BUDGET_MISSING" in code for code in p1):
-        return "待配置风险预算"
-    if any("LIMIT" in code or "CASH_RESERVE" in code for code in p1):
-        return "触及资金或仓位上限"
-    if any("THESIS_BROKEN" in code or "FUNDAMENTAL_FAIL" in code or "TRIGGER_FIRED" in code for code in p2):
-        return "投资逻辑或门禁受阻"
-    if any("DOSSIER_MISSING" in code or "DOSSIER_EXPIRED" in code for code in p2):
-        return "待更新个股研究结论"
-    if any("THESIS_WATCH" in code or "FUNDAMENTAL_UNKNOWN" in code for code in p2):
-        return "当前维持观察状态"
-    if any("STRATEGY_NOT_ADMITTED" in code or "NO_FEASIBLE_STRATEGY" in code for code in p3):
-        return "策略尚在观察期"
-    if action == "BUY":
-        return f"计划买入 {plan.get('quantity', 0)} 股"
-    if action == "SELL":
-        return f"计划卖出 {plan.get('quantity', 0)} 股"
-    if action == "HOLD":
-        return "维持现有持仓"
-    return "暂无主动交易动作"
-
-
 def _read_account(data_dir, book_id, cutoff):
     try:
-        return AccountLedger(data_dir).snapshot(book_id, as_of=cutoff)
+        return AccountLedger(data_dir).snapshot(book_id, as_of=cutoff, persist=False)
     except ValueError:
         return None
 
@@ -352,14 +324,15 @@ def _account_summary(account_snap, book_id, cutoff, watch_map, symbol_metrics):
 
 
 def _watchlist_rows(data_dir, *, book_id, cutoff_iso, watch_map, ordered_symbols, symbol_metrics,
-                    position_data, benchmark_metrics, industry_metrics):
+                    position_data, benchmark_metrics, industry_metrics, context=None):
     dossiers = ResearchDossiers(data_dir)
     plans = PlanLedger(data_dir)
     registry = StrategyRegistry(data_dir)
     active_plans = plans.active(book_id, release_cutoff=cutoff_iso)
     latest_plan_by_symbol = {}
-    for item in active_plans:
-        if item["published_at"] <= cutoff_iso:
+    context = context or display_context(data_dir, book_id, cutoff_iso)
+    for item in display_plans(data_dir, active_plans, book_id=book_id, as_of=cutoff_iso, context=context):
+        if item["display"]["status"] != "future":
             latest_plan_by_symbol[item["symbol"]] = item
 
     watchlist_rows = []
@@ -414,14 +387,18 @@ def _watchlist_rows(data_dir, *, book_id, cutoff_iso, watch_map, ordered_symbols
             "metrics": {**m, "rel_benchmark_20d": rel_bench, "rel_industry_20d": industry_metrics[symbol]["relative"]},
             "industry": industry_metrics[symbol],
             "dossier": dossier_view,
+            "plan_status": plan["display"]["status"] if plan else "none",
+            "next_step": plan["display"]["next_step"] if plan else None,
             "latest_plan": {
                 "action": plan["action"],
                 "quantity": plan["quantity"],
                 "session": plan["session"],
-                "summary": _plain_plan_summary(plan),
+                "summary": plan["display"]["summary"],
                 "confirmation_status": plan.get("confirmation_status"),
-                "current": plan["valid_until"] > cutoff_iso,
-            } if plan else None,
+                "as_of": plan["as_of"],
+                "valid_until": plan["valid_until"],
+                "current": True,
+            } if plan and plan["display"]["current"] else None,
             "strategy": {
                 "total": len(strategies),
                 "admitted": len(admitted),
@@ -491,6 +468,7 @@ def build_overview(data_dir, *, book_id="real", as_of=None, include_watchlist=Tr
     cutoff = instant(as_of)
     cutoff_iso = utc_timestamp(cutoff)
     account = _read_account(data_dir, book_id, cutoff)
+    context = display_context(data_dir, book_id, cutoff)
     watch_map, ordered_symbols = _pool_members(data_dir, account)
     latest_trade_date = market_trade_dates(data_dir, as_of=cutoff)["latest_trade_date"]
     with database(data_dir) as db:
@@ -504,7 +482,8 @@ def build_overview(data_dir, *, book_id="real", as_of=None, include_watchlist=Tr
     role = AccountLedger(data_dir).baseline_role(book_id)
     account_summary["simulated"] = role if role is not None else DEFAULT_BOOK_ROLES.get(book_id, False)
     if account:
-        summary = PlanLedger(data_dir).commitment_summary(book_id, as_of=cutoff, include_confirmed_buys=True)
+        summary = PlanLedger(data_dir).commitment_summary(book_id, as_of=cutoff, include_confirmed_buys=True,
+                                                         persist=False)
         account_summary.update({field: summary[field] for field in (
             "cash_available_to_allocate", "remaining_commitment", "broker_frozen_offset", "net_commitment",
             "unpaid_outflows", "reserve_total", "scheduled_outflows", "cash_contributions")})
@@ -514,7 +493,7 @@ def build_overview(data_dir, *, book_id="real", as_of=None, include_watchlist=Tr
         watchlist_rows = _watchlist_rows(
             data_dir, book_id=book_id, cutoff_iso=cutoff_iso, watch_map=watch_map, ordered_symbols=ordered_symbols,
             symbol_metrics=metrics, position_data=positions,
-            benchmark_metrics=metrics[BENCHMARK_SYMBOL], industry_metrics=comparisons,
+            benchmark_metrics=metrics[BENCHMARK_SYMBOL], industry_metrics=comparisons, context=context,
         )
 
     # Review todos (concise actionable reminders)
@@ -543,16 +522,6 @@ def build_overview(data_dir, *, book_id="real", as_of=None, include_watchlist=Tr
                     "registration_id": latest_review["registration_id"],
                     "label": "待确认执行",
                 })
-    if not todos:
-        todos.append({
-            "kind": "register",
-            "symbol": ordered_symbols[0] if ordered_symbols else "600362.SH",
-            "name": display_name(ordered_symbols[0], watch_map.get(ordered_symbols[0])) if ordered_symbols else "江西铜业",
-            "decision_date": latest_trade_date,
-            "registration_id": None,
-            "label": "登记今日盘后计划" if account_summary["initialized"] else "待初始化账户",
-        })
-
     targets = exit_targets(data_dir, book_id, cutoff)
     carried = {target["symbol"] for target in targets if target["status"] == "pending"}
     held = {lot.symbol for lot in account.lots} if account else set()
@@ -563,6 +532,9 @@ def build_overview(data_dir, *, book_id="real", as_of=None, include_watchlist=Tr
     return {
         "trade_date": latest_trade_date,
         "as_of": cutoff_iso,
+        "target_session": context["target_session"],
+        "pending_orders": context["pending_orders"],
+        "last_account_fact_at": context["last_account_fact_at"],
         "market_env": {
             "benchmark": {"symbol": BENCHMARK_SYMBOL, "name": "沪深 300", **metrics[BENCHMARK_SYMBOL]},
             "sentiment": None,

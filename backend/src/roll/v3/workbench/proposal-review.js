@@ -6,13 +6,14 @@ const names = {
   max_shares: "总股数上限", entry_low: "入场下限", entry_high: "入场上限", stop_loss: "硬止损价",
   take_profit: "止盈价", target_fraction: "目标持仓比例", invalidation: "失效条件", strategy_version: "规则版本",
   stop_price: "档案止损价", body: "档案正文", version: "版本",
+  quantity_mode: "数量方式", step_shares: "单次调整股数", adjustment_session: "单次调整交易日",
 };
 const changes = { added: "新增", removed: "移除", modified: "修改", unchanged: "维持" };
 function valueText(value) {
   if (value == null || value === "") return "待补";
   if (Array.isArray(value)) return value.map(valueText).join("、") || "无";
   if (typeof value === "object") return Object.entries(value).map(([key, v]) => `${names[key] || key} ${valueText(v)}`).join("，");
-  return String(value);
+  return ({ add_step: "只增加一步", reduce_step: "只减少一步", reduce_to_cap: "仅降至上限" })[value] || String(value);
 }
 export function researchContext(proposal) {
   const { inputs } = proposal;
@@ -51,6 +52,9 @@ export function fieldComparison(fields, apply) {
 const pct = value => value == null ? "未知" : (Number(value) * 100).toFixed(2) + "%";
 export function impactComparison(preview) {
   const rows = [
+    ["方向", p => ({ SELL: "减持", BUY: "增持", HOLD: "不变", WATCH: "观察", RISK_EXIT_PENDING: "待处置" })[p.action]],
+    ["原持股数", p => p.current_quantity], ["目标持股数", p => p.target_quantity],
+    ["可卖限制后仍待处置", p => p.comparison.reduction?.remaining ?? "—"],
     ["股数", p => p.quantity], ["现金占用（元）", p => p.cash_reserved],
     ["单票仓位", p => pct(p.comparison.account.symbol_weight_after)],
     ["行业仓位", p => pct(p.comparison.account.industry_weight_after)],

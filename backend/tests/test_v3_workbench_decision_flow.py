@@ -54,6 +54,8 @@ def test_discover_research_preview_upgrade(workbench, tmp_path):
         effective_start="2026-11-26", effective_end="2026-12-01"))])
     page.goto("http://roll.test/#market/industry")
     page.get_by_role("button", name="加入观察池并了解这只股票").click()
+    page.get_by_text("研究档案、历史与交易预案", exact=True).click()
+    page.get_by_role("link", name="档案与跟踪设置").click()
     summary = page.get_by_text("高级 · 旧版档案任务与原始 Markdown 草稿", exact=True)
     pw.expect(summary).to_be_visible()
     create = page.get_by_role("button", name="新建档案任务", exact=True)

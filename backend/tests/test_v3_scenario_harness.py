@@ -18,7 +18,7 @@ def test_missing_selected_codex_keeps_input_and_configuration_diagnostic(tmp_pat
                               provider=lambda _: {"observations": [index_observation()]})
     failed = run_short(service)
     assert failed["status"] == "failed" and failed["failure_kind"] == "configuration"
-    assert failed["executor_model_id"] == "gpt-6.2-astra"
+    assert failed["executor_model_id"] == "gpt-6.3-astra"
     assert (tmp_path / failed["input_ref"]).is_file() and (tmp_path / failed["log_ref"]).is_file()
     assert service.attempt(failed["attempt_id"]) == failed
 
@@ -81,7 +81,10 @@ def test_codex_runs_one_frozen_scenario_in_isolated_work_directory(tmp_path, mon
     assert public == result["public_input"] and prompt == SCENARIOS["market_short"].prompt
     from roll.v3.codex_research import strict_output_schema
 
-    assert schema == strict_output_schema(ScenarioReply.model_json_schema()) and model == result["executor_model_id"]
+    expected = strict_output_schema(ScenarioReply.model_json_schema())
+    expected["$defs"]["Finding"]["properties"]["evidence_refs"]["items"]["enum"] = public["evidence_ids"]
+    assert schema == expected
+    assert model == result["executor_model_id"] == "gpt-6.3-astra"
     assert "hypothesis_ids" in schema["$defs"]["Finding"]["required"]
     receipt = service.attempt(result["attempt_id"])
     assert receipt["cli_version"] == "codex-cli 0.174.0-alpha.17"

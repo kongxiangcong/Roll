@@ -20,7 +20,7 @@ class CodexExecutor(ResearchHarness):
     def permissions(self):
         return {"tools": [], "sandbox": "read-only", "approval": "never", "model": MODEL,
                        "disabled_features": list(DISABLED_FEATURES), "settings": list(SETTINGS),
-                       "isolated_home": True, "ephemeral": True, "model_catalog": "bundled, shell disabled"}
+                       "isolated_home": True, "ephemeral": True, "model_catalog": "bundled or cached, shell disabled"}
 
     def _execute(self, manifest, receipt, data_dir, run_process):
         executable = shutil.which("codex.exe" if os.name == "nt" else "codex")
@@ -55,18 +55,49 @@ class CodexExecutor(ResearchHarness):
             managed = (Path(os.environ.get("ProgramData", "C:/ProgramData")) / "OpenAI" / "Codex" if windows else Path("/etc/codex"))
             if managed.is_dir() and any(managed.iterdir()):
                 raise HarnessFailure("configuration", "检测到尚未验证的系统 Codex 配置")
-            configure_model(executable, work, env, run_process, instructions, response_model)
-            attach_login(home, env)
+            web = (manifest.get("stage") == "explore" and public.get("inquiry") is True
+                   and public.get("purpose") == "LIVE_RUN")
+            if web:
+                receipt["permissions"] = {**receipt["permissions"], "web_search_by_stage":
+                    {"explore": "live", "challenge": "disabled", "conclude": "disabled"}}
+                instructions += ("\n可使用原生网页搜索，在有价值时主动检索并打开监管机构、行业协会、同业及客户一手来源。"
+                                 "只用公开主体和业务关键词检索，不提交用户原话或私人信息。"
+                                 "web_leads 最多三条，填原始 HTTPS 页面、标题和可逐字定位的短语 excerpt，"
+                                 "关键行业指标优先提供两个不同域名的可读网站，勿凭摘要造证据。"
+                                 "财报和合同用 requests 下载，web_leads 不要重复提供 PDF。")
+            # A desktop/CLI cache refresh must not change the model between rounds.
+            pin = getattr(self, "_pinned_catalog", None)
+            source = configure_model(executable, work, env, run_process, instructions, response_model,
+                                     web=web, evidence_ids=public.get("evidence_ids"),
+                                     pinned=pin[1:] if pin and pin[0] == receipt["attempt_id"] else None)
+            if manifest.get("stage"):
+                self._pinned_catalog = (receipt["attempt_id"], source, (work / "catalog.json").read_bytes())
+            receipt["permissions"]["model_catalog"] = f"{source}, shell disabled"
+            if receipt.get("rounds"):
+                receipt["rounds"][-1].update(model_id=MODEL, model_catalog=source, cli_version=actual)
+            if source != "refreshed" or not (home / "auth.json").exists():
+                attach_login(home, env)
             output = work / "last-message"
             prompt = record_input(public, receipt, data_dir)
-            proc = run_process(exec_command(executable, work), cwd=work, env=env, input=prompt)
+            proc = run_process(exec_command(executable, work, web=web), cwd=work, env=env, input=prompt)
+            if web:
+                searches = 0
+                for line in proc.stdout.splitlines():
+                    try:
+                        event = json.loads(line)
+                    except (ValueError, UnicodeError):
+                        continue
+                    if isinstance(event, dict) and event.get("type") == "item.completed" and (
+                            event.get("item") or {}).get("type") == "web_search":
+                        searches += 1
+                receipt["web_search"] = dict(stage="explore", mode="live", completed=searches)
             receipt["exit_code"] = proc.returncode
             if proc.returncode:
                 raise classify_exit(proc)
             return read_reply(output, public, response_model)
 
 
-MODEL = "gpt-6.2-astra"
+MODEL = "gpt-6.3-astra"
 DISABLED_FEATURES = (
     "shell_tool", "unified_exec", "view_image", "apps", "plugins", "hooks", "code_mode", "code_mode_host",
     "browser_use", "computer_use", "in_app_browser", "image_generation", "multi_agent", "multi_agent_v2",
@@ -96,23 +127,53 @@ def strict_output_schema(node):
     return node
 
 
-def configure_model(executable, work, env, run_process, instructions, response_model):
-    catalog = run_process([executable, "debug", "models", "--bundled"], cwd=work, env=env)
+def _catalog_entry(raw):
     try:
-        models = json.loads(catalog.stdout)["models"]
-        model = next(model for model in models if model["slug"] == MODEL)
-    except (ValueError, KeyError, StopIteration, TypeError):
-        raise HarnessFailure("configuration", "Codex 内置目录未提供已验证的研究模型") from None
-    if catalog.returncode:
-        raise HarnessFailure("configuration", "无法读取 Codex 内置模型目录")
+        models = json.loads(raw)["models"]
+        return next((m for m in models if isinstance(m, dict) and m.get("slug") == MODEL), None)
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def configure_model(executable, work, env, run_process, instructions, response_model, *, web=False, evidence_ids=None,
+                    pinned=None):
+    if pinned:
+        source, model = pinned[0], _catalog_entry(pinned[1])
+    else:
+        catalog = run_process([executable, "debug", "models", "--bundled"], cwd=work, env=env)
+        if catalog.returncode:
+            raise HarnessFailure("configuration", "无法读取 Codex 内置模型目录")
+        source, model = "bundled", _catalog_entry(catalog.stdout)
+    if model is None:
+        # Desktop can receive new models before the bundled CLI. Never load user config into the child.
+        cache = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")) / "models_cache.json"
+        try:
+            source, model = "cached", _catalog_entry(cache.read_bytes())
+        except OSError:
+            pass
+        if model is None and env.get("CODEX_HOME"):
+            attach_login(Path(env["CODEX_HOME"]), env)
+            live = run_process([executable, "debug", "models"], cwd=work, env=env)
+            if not live.returncode:
+                source, model = "refreshed", _catalog_entry(live.stdout)
+        if model is None:
+            raise HarnessFailure("configuration", f"Codex 模型目录未取得 {MODEL}，请核对模型权限及目录")
     model.update(tool_mode="default", shell_type="disabled", apply_patch_tool_type=None,
-                 experimental_supported_tools=[], supports_search_tool=False,
+                 experimental_supported_tools=[], supports_search_tool=web,
                  include_skills_usage_instructions=False, include_plugin_usage_instructions=False,
                  include_apps_usage_instructions=False)
     model.pop("multi_agent_version", None)
     (work / "catalog.json").write_text(json.dumps({"models": [model]}))
     (work / "instructions.txt").write_text(instructions, encoding="utf-8")
-    (work / "response.json").write_text(json.dumps(strict_output_schema(response_model.model_json_schema())))
+    schema = strict_output_schema(response_model.model_json_schema())
+    # Bound schema growth for large snapshots. Roll still validates every returned reference.
+    if evidence_ids and len(evidence_ids) <= 200:
+        for obj in [schema, *schema.get("$defs", {}).values()]:
+            refs = obj.get("properties", {}).get("evidence_refs")
+            if refs and refs.get("type") == "array":
+                refs["items"]["enum"] = list(dict.fromkeys(evidence_ids))
+    (work / "response.json").write_text(json.dumps(schema))
+    return source
 
 
 def attach_login(home, env):
@@ -144,7 +205,7 @@ def attach_login(home, env):
         raise HarnessFailure("configuration", "未找到 Codex 登录，请先执行 codex login")
 
 
-def exec_command(executable, work):
+def exec_command(executable, work, *, web=False):
     args = [executable, "--no-daemon", "-a", "never", "exec", "--ignore-rules", "--ignore-user-config",
             "--strict-config", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
             "--color", "never", "-m", MODEL, "--output-schema", str(work / "response.json"),
@@ -156,7 +217,11 @@ def exec_command(executable, work):
     args.extend(["--enable", "skip_host_skill_discovery"])
     files = {"model_catalog_json": work / "catalog.json", "model_instructions_file": work / "instructions.txt"}
     for setting in SETTINGS:
+        if web and setting.startswith("web_search="):
+            setting = 'web_search="live"'
         args.extend(["-c", setting])
+    if web:
+        args.extend(["--json", "-c", 'model_reasoning_effort="medium"'])
     for name, path in files.items():
         args.extend(["-c", f"{name}={json.dumps(str(path), ensure_ascii=False)}"])
     return [*args, "-"]

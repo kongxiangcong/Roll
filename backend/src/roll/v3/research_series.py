@@ -34,6 +34,9 @@ def series_request(data_dir, dependencies, request):
         days = dep.get("lookback_days", window * 2 + 7 if isinstance(window, int) else 380)
         scope.append(dict(series=series, symbol=symbol, start=dep.get("history_start") or str(end - timedelta(days=days)), end=str(end)))
         names[series, symbol.upper()] = dep["series"]
+    if not scope and request["target_type"] == "stock":
+        scope.append(dict(series="research_material:stock", symbol=request["target_id"],
+                          start=str(end - timedelta(days=1100)), end=str(end)))
     initial = _selection(data_dir, request, scope)
     existing = read_snapshot(data_dir, initial, series=None)["observations"]
     available = {(r["series"], r["symbol"], r["trade_date"]) for r in existing
@@ -87,14 +90,18 @@ def acquire_series(provider, request, data_dir, names):
 
 
 def ensure_series_ready(data_dir, dependencies, request, provider, *, completion_clock=None):
+    if request["target_type"] == "stock" and request.get("disclosures_only"):
+        dependencies = []
     incoming, names = series_request(data_dir, dependencies, request)
     scope = incoming["scope"]
     end = instant(request["as_of"]).date()
     try:
-        response = acquire_series(provider, incoming, data_dir, names)
+        local_only = request.get("evidence_only") and not request.get("disclosures_only")
+        response = {} if local_only else acquire_series(provider, incoming, data_dir, names)
     except (OSError, TimeoutError) as error:
         response = {"gaps": [dict(series=d["series"], reason="fetch_failed",
-                                  required_evidence=f"重新获取 {d['series']}（{type(error).__name__}）") for d in dependencies]}
+                                  required_evidence=f"重新获取 {d['series']}（{type(error).__name__}）")
+                             for d in dependencies or [{"series": "stock:financial_disclosure"}]]}
     freeze_field = "as_of"
     if request["purpose"] == "RECONSTRUCTED_RESEARCH":
         # Preserve the click time in the request log. The snapshot can use receipts
@@ -114,8 +121,8 @@ def ensure_series_ready(data_dir, dependencies, request, provider, *, completion
         append_observations(data_dir, _observation_records(members, request["target_id"], names))
         selected = read_snapshot(data_dir, _selection(data_dir, request, scope),
                                  series="industry_membership")["observations"]
-        quote_scope = next(w for w in scope if w["series"] == "daily_bar" and w["symbol"] == request["target_id"])
-        codes = {r["payload"]["index_symbol"] for r in selected if r["payload"].get("index_symbol")
+        quote_scope = next((w for w in scope if w["series"] == "daily_bar" and w["symbol"] == request["target_id"]), None)
+        codes = {r["payload"]["index_symbol"] for r in selected if quote_scope and r["payload"].get("index_symbol")
                  and (r["payload"].get("effective_end") or str(end)) >= quote_scope["start"]}
         sector_deps = []
         for code in sorted(codes):
@@ -128,7 +135,7 @@ def ensure_series_ready(data_dir, dependencies, request, provider, *, completion
         if sector_deps:
             dependencies = [*dependencies, *sector_deps]
             extra = _fetch_industry_windows(data_dir, request, sector_deps, scope[-len(sector_deps):],
-                                           response.get("observations", []), provider)
+                                           response.get("observations", []), None if local_only else provider)
             response = {**response, "observations": [*response.get("observations", []), *extra.get("observations", [])],
                         "gaps": [*response.get("gaps", []), *extra.get("gaps", [])]}
     elif request["target_type"] == "industry":
@@ -218,7 +225,7 @@ def raw_price_basis(row):
 
 def _selection(data_dir, request, scope):
     selection = prepare_snapshot(data_dir, as_of=request["as_of"], use_mode=request["purpose"], scope=scope)
-    if request["target_type"] == "stock":
+    if request.get("target_type") == "stock":
         # Excerpts of one identified disclosure differ across renderings. Freeze
         # their precedence in this snapshot, including the combined original and mirror.
         selection["source_priority"] = [*selection["source_priority"], "巨潮资讯、新浪财经公开报告正文",

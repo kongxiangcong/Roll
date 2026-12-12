@@ -401,11 +401,9 @@ table.clean tbody tr:last-child td { border-bottom: 0; }
 @media(max-width:850px) { .today-stocks,.stock-metrics,.temperature { grid-template-columns:minmax(0,1fr); } .topbar-actions { margin-left:0; } }
 
 .brand h1 { font-size:15px; } .seg-nav { background:white; border:0; }
-.stages { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); border-bottom:1px solid var(--border); }
-.stages a { display:grid; gap:5px; align-content:start; padding:12px; border-right:1px solid var(--border); }
-.stages a[aria-current] { background:var(--surface-subtle); box-shadow:inset 0 -2px var(--ink); }
-.stages small,.stages span { color:var(--ink-secondary); font-size:12px; }
-@media(max-width:650px) { .stages { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+.stock-links { border-bottom:1px solid var(--border); }
+.stock-links a { padding:10px 8px; color:var(--ink-secondary); }
+.stock-links a[aria-current] { font-weight:650; color:var(--ink); box-shadow:inset 0 -2px var(--ink); }
 
 .market-strip { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); border-block:1px solid var(--border); }
 .market-strip > div { padding:8px 12px; border-right:1px solid var(--border); }
@@ -419,7 +417,7 @@ table.clean tbody tr:last-child td { border-bottom: 0; }
 .topbar-inner { justify-content:flex-start; }
 @media(max-width:700px) { .market-strip { grid-template-columns:repeat(3,minmax(0,1fr)); } }
 
-.canvas > *, .grid-split > *, .stages > *, .today-stocks > * { min-width:0; }
+.canvas > *, .grid-split > *, .today-stocks > * { min-width:0; }
 .stack { gap:9px; }
 .market-industry-detail-head h2,.card-head h2 { margin:0; }
 .market-master-detail:has([aria-label="行业汇总"]) {
@@ -438,8 +436,34 @@ table.clean tbody tr:last-child td { border-bottom: 0; }
 
 .temperature .compare-track { height:8px; border-radius:4px; background:linear-gradient(90deg,#13a17b,#ebedef 49%,#ec5049); }
 .temperature .mark.actual { background:#24272d; width:3px; height:13px; border-radius:2px; }
-.stage-status { width:fit-content; border-radius:8px; background:#f0f2f5; padding:2px 6px; }
-.stages a[aria-current] .stage-status { background:#e8eef8; color:#364e70; }
+.workbench-tools { margin:0 16px; border-top:1px solid var(--border); padding:18px 0 32px; }
+.workbench-tools .sync-controls { white-space:normal; flex-wrap:wrap; min-width:0; }
+.workbench-tools details,.workbench-tools select { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+.holding-summary { line-height:1.65; }
+.holding-summary small,.holding-summary dt { color:var(--ink-secondary); }
+.holding-summary .card-head { flex-wrap:wrap; }
+.holding-summary dl { margin:12px 0 3px; border-top:1px solid var(--border); }
+.holding-summary dl div { display:grid; grid-template-columns:5em 1fr; padding:6px 0; border-bottom:1px solid var(--border); }
+.holding-summary dd { margin:0; font-size:14px; }
+.holding-summary dl div:last-child dd { font-weight:600; }
+.research-extra summary, .prior-plans summary { cursor:pointer; color:var(--ink-secondary); padding-block:6px; }
+.plan-write,.trial-plan:not([hidden]),.attention { padding:10px; background:#fff8e9; border-left:3px solid #aa6911; }
+.plan-write .muted { color:#774400; }
+.gate-cell { overflow-wrap:anywhere; }
+.gate-cell small { display:block; margin-top:6px; }
+.gate-blocked,.gate-unknown,.gate-check { color:#87520a; }
+.trial-plan[hidden] { display:none; }
+.today-stocks aside .kpi-grid-3 { grid-template-columns:minmax(0,1fr); gap:0; }
+.today-stocks aside .kpi { flex-flow:row wrap; justify-content:space-between; align-items:center; padding:8px; }
+.today-stocks aside .kpi-value { font-size:15px; }
+.today-stocks aside .kpi-label { color:var(--ink-secondary); }
+.holding-question textarea { background:white; border:1px solid var(--border-strong); border-radius:6px; }
+.holding-question .hq-line > button:disabled { cursor:wait; }
+@media(max-width:850px) {
+  .today-stocks:has(.holding-summary) > section { grid-row:1; }
+  .holding-summary dd { font-size:13px; }
+  .today-stocks { gap:8px; }
+}
 .brief-column { display:flex; flex-direction:column; gap:5px; }
 .brief-column ul { margin:0; }
 .brief-column > .research-history { margin-top:auto; padding-top:4px; }

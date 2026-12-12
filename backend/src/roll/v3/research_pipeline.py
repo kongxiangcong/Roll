@@ -28,17 +28,36 @@ def identity(prefix):
 
 
 def _validate(raw, public):
-    reply = ScenarioReply.model_validate(raw, strict=True).model_dump()
+    model = ScenarioReply
+    if public.get("inquiry"):
+        from roll.v3.holding_research import InvestmentReply
+        model = InvestmentReply
+    reply = model.model_validate(raw, strict=True).model_dump()
     if (reply["scenario_id"], reply["prompt_version"]) != (public["scenario_id"], public["prompt_version"]):
         raise ValueError("研究回包的场景或提示词版本不匹配")
     ids = set(public["evidence_ids"])
+    if "assessment" in reply and not ids.issuperset(reply["assessment"]["evidence_refs"]):
+        raise ValueError("研究取舍引用未冻结的证据")
+    if public.get("inquiry"):
+        from roll.v3.investment_case import capital_check, reconcile
+        reply["capital_argument"] = capital_check(public, reply)
+        reply["review"] = reconcile(public, reply)
+        if reply["diff_from_previous"]["previous_result_id"] != public["parent_result_id"]:
+            raise ValueError("复核引用的上一版研究不一致")
+        if not reply["findings"] and public["executor_model_id"] != "offline@v1":
+            raise ValueError("研究未提供带证据的判断")
+        if len({h["id"] for h in reply["hypotheses"]}) != len(reply["hypotheses"]):
+            raise ValueError("研究假设编号重复")
     if any(set(f["evidence_refs"]) - ids for f in reply["findings"]):
         raise ValueError("研究判断引用未冻结的可读证据")
     hypotheses = {h["id"] for h in reply["hypotheses"]}
     if any(set(f["hypothesis_ids"]) - hypotheses for f in reply["findings"]):
         raise ValueError("研究判断引用未交付的假设")
     removed = []
+    prior_roles = {h["id"]: h["role"] for h in public.get("active_hypotheses", []) if h.get("role")}
     for hypothesis in reply["hypotheses"]:
+        if hypothesis["id"] in prior_roles:
+            hypothesis.setdefault("role", prior_roles[hypothesis["id"]])
         tags = hypothesis["depends_on"]
         removed.extend(tag for tag in tags if tag not in public["allowed_dependencies"])
         hypothesis["depends_on"] = [tag for tag in tags if tag in public["allowed_dependencies"]]
@@ -119,6 +138,12 @@ class ResearchService:
         return service._run(target_type=target_type, target_id=target_id, as_of=as_of, scenario_id=scenario_id,
                          question=(question or "").strip() or None, purpose=purpose, refresh_range=refresh_range, thread_kind=thread_kind,
                          request_id=request_id, provider=self.provider, background=background, followup=followup, completion_clock=completion_clock)
+
+    def ask(self, symbol, question="", *, track=True, background=False, acquire=None, purpose="LIVE_RUN"):
+        from roll.v3.holding_research import start
+        bound = self._bound_service(purpose) if self.resolve_executor else copy(self)
+        bound.acquire_documents = acquire
+        return start(bound, symbol, question, track, background, purpose)
 
     def request_progress(self, db, request_id):
         row = db.execute("""SELECT record FROM research_sync_log
@@ -348,7 +373,8 @@ class ResearchService:
         if thread_kind == "adhoc":
             with self.database() as db:
                 public["canonical_context"] = context_for(db, base, snapshot, cross_horizon)
-        if not has_core(scenario_id, metrics):
+        if not has_core(scenario_id, metrics) and not (target_type == "stock" and
+                any(m.get("content") or m.get("sections") for m in response["materials"])):
             result = dict(**base, result_id=identity("result"), schema_version="v1", status="insufficient_evidence",
                           attempt_id=None, task_id=None, delivered_at=timestamp(self.clock()), raw_reply=None,
                           parent_result_id=parent, public_input=public, precomputed_metrics=metrics, gaps=gaps,
@@ -415,13 +441,24 @@ class ResearchService:
             return self._execute_frozen(base, execution, receipt, check)
 
     def _execute_frozen(self, base, execution, receipt, check):
+        if execution.get("stage") == "explore":
+            from roll.v3.holding_research import investigate
+            try:
+                execution = investigate(self, base, execution, receipt, check)
+            except (ValueError, OSError, AttemptStopped) as error:
+                with self.database(write=True) as db:
+                    return self._finish_failure(db, receipt, error)
         public = execution["public_input"]
         parent = public["parent_result_id"]
         metrics = public["precomputed_metrics"]
         task_id, attempt_id = receipt["task_id"], receipt["attempt_id"]
         thread_kind = public["thread_kind"]
         try:
-            raw = execute_scenario(self.data_dir, execution, receipt, self.executor)
+            if execution.get("stage") == "conclude" and isinstance(self.executor, OfflineExecutor):
+                from roll.v3.holding_research import offline_conclusion
+                raw = offline_conclusion(public)
+            else:
+                raw = execute_scenario(self.data_dir, execution, receipt, self.executor)
             reply, removed = _validate(raw, public)
         except (ValueError, OSError, AttemptStopped) as error:
             with self.database(write=True) as db:
@@ -431,12 +468,24 @@ class ResearchService:
                       frozen_input_ref=receipt["input_ref"], parent_result_id=parent, public_input=public,
                       precomputed_metrics=metrics, gaps=public["gaps"], raw_reply=raw, payload=reply,
                       removed_dependency_tags=removed)
+        if public.get("inquiry"):
+            result["web_leads"] = receipt.get("web_leads", [])
         with self.database(write=True) as db:
             state = db.execute("SELECT receipt FROM research_attempt WHERE attempt_id=?", (attempt_id,)).fetchone()
             stored = json.loads(state[0])
             if stored["status"] != "running":
                 return store_receipt(db, cancelled(stored)) if stored["status"] == "cancelling" else stored
+            if public.get("inquiry") and thread_kind == "canonical":
+                head = db.execute("SELECT result_id FROM research_current WHERE target_type='stock' AND "
+                                  "target_id=? AND scenario_id='stock_initial' AND purpose=?",
+                                  (base["target_id"], base["purpose"])).fetchone()
+                if (head[0] if head else None) != parent:
+                    return self._finish_failure(db, receipt, HarnessFailure(
+                        "superseded", "本次取证期间已有新判断，请基于新判断追问。"))
             archive(db, result)
+            if public.get("inquiry"):
+                from roll.v3.holding_evaluation import register_assessment
+                register_assessment(db, result)
             if thread_kind == "canonical":
                 promote(db, result)
             store_receipt(db, {**receipt, "status": "delivered", "result_id": result["result_id"],

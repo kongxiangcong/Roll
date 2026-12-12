@@ -50,8 +50,12 @@ def settings(data_dir, *, save=False, selection=None):
     if save and selection is not None and selection not in names:
         raise ValueError("所选研究助手未配置")
     override = _selection(data_dir, save, selection)
+    # Only an explicit, interactive stock question gets a first-run default.
+    # Background sync and other scenarios keep their original executor policy.
+    selected = override or config.default
+    stock = selected if override or (Path(data_dir) / "research-harnesses.toml").exists() else "codex"
     return {"available": names, "default": config.default, "override": override,
-            "selected": override or config.default}
+            "selected": selected, "stock_question": stock}
 
 
 def _selection(data_dir, save=False, selection=None):

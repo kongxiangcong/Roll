@@ -56,7 +56,7 @@ def subjective_option(plan, options, security, research, session, cutoff, nav, p
     if nav is not None and close and close > 0:
         caps.append(int(nav * fraction / close))
     cap = max(0, min(caps) - pending_shares) if caps else None
-    return {
+    option = {
         "candidate_id": plan["version"], "subjective_version": plan["version"], "source": "主观预案",
         "validation": "人工设定", "confirmed_by": plan.get("confirmed_by"), "strategy_version": requested,
         "priority": 0, "risk": {"stop_price": terms["stop_loss"]}, "exit_rule": condition,
@@ -66,6 +66,24 @@ def subjective_option(plan, options, security, research, session, cutoff, nav, p
         "applicability_reasons": list(dict.fromkeys(reasons)), "hard_conditions": hard_conditions,
         "entry_reasons": entry_reasons, "risk_exits": exits, "expired": expired,
     }
+    if mode := terms.get("quantity_mode"):
+        option.update(quantity_mode=mode, step_shares=terms.get("step_shares"),
+                      adjustment_session=terms["adjustment_session"])
+        if terms["adjustment_session"] != session or instant(cutoff) >= session_time(session, 9, 30):
+            entry_reasons.append("单次调整不在指定的下一次开盘时段")
+        if requested or mode not in {"reduce_step", "reduce_to_cap", "add_step"}:
+            entry_reasons.append("单次调整不能使用策略信号或未知数量方式")
+        if security.features.get("market_gap") and not security.features.get("adjustment_close_current"):
+            entry_reasons.append("缺少最近交易日最终收盘，不能沿用旧价触发调整")
+        if security.features.get("adjustment_recorded"):
+            entry_reasons.append("该时段已有已登记调整，不能通过换版重复执行")
+        if mode == "add_step" and pending_shares:
+            entry_reasons.append("本票仍有预留或未决委托，先核对回报")
+        if mode != "add_step":
+            option["total_share_cap"] = terms.get("max_shares")
+            option["target_fraction"] = None
+            option["allocation_fraction"] = None
+    return option
 
 
 def entry_blocks(option, p0):
@@ -85,6 +103,9 @@ def describe_subjective(comparison, subjective, manual, current, action, close, 
     comparison["terms"].update(price_range=[confirmed["entry_low"], confirmed["entry_high"]],
                                valid_until=confirmed["valid_until"], invalidation=confirmed["invalidation"],
                                stop_loss=confirmed["stop_loss"], take_profit=confirmed["take_profit"])
+    if manual.get("quantity_mode"):
+        comparison["terms"].update({k: confirmed.get(k) for k in
+                                    ("quantity_mode", "step_shares", "adjustment_session", "max_shares")})
     if manual["risk_exits"] or manual["expired"] or manual["hard_conditions"]:
         comparison["holding_exits"] = ["预设风险退出", "紧急研究跟进", "手动退出规划"] if current else []
     comparison["evidence"]["validation"].insert(0, {"source": "主观预案", "validation": "人工设定",
